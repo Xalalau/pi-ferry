@@ -2,9 +2,10 @@
   "name": "@llblab/pi-telegram",
   "version": "0.60.1",
   "private": true,
-  "description": "Telegram runtime adapter for Pi",
+  "description": "Connect a local Pi agent to Ferry; includes the original Telegram companion for compatibility.",
   "keywords": [
     "pi-package",
+    "ferry",
     "pi",
     "telegram",
     "bot",
@@ -24,6 +25,8 @@
     "node": ">=22.19.0"
   },
   "scripts": {
+    "ferry": "node ferry/connect.mjs",
+    "test:ferry": "node --test --test-concurrency=1 ferry/test/*.test.mjs",
     "test": "node --experimental-strip-types --import ./tests/fixtures/canonical-tmpdir.ts --test --test-concurrency=4 --test-reporter=dot tests/*.test.ts",
     "test:low-concurrency": "node --experimental-strip-types --import ./tests/fixtures/canonical-tmpdir.ts --test --test-concurrency=2 --test-reporter=dot tests/*.test.ts",
     "test:verbose": "node --experimental-strip-types --import ./tests/fixtures/canonical-tmpdir.ts --test --test-reporter=spec tests/*.test.ts",
@@ -39,6 +42,9 @@
     "validate": "npm run build:check && npm run typecheck && npm test && npm run audit && npm run check && npm run pack:check"
   },
   "files": [
+    "ferry/*.mjs",
+    "ferry/README.md",
+    "ferry/NOTICE",
     "index.ts",
     "api/",
     "lib/",
