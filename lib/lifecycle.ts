@@ -542,6 +542,16 @@ export interface TelegramBridgeSessionServiceRuntime {
   ) => (() => Promise<void>) | undefined;
 }
 
+// A shared-profile host cannot interpret another namespace's PIDs or carry
+// connection intent across session replacements. Leave explicit commands intact.
+export function telegramStartupPorts(
+  explicitOnly: boolean,
+  polling: TelegramBridgeSessionServiceRuntime["polling"],
+  connection: TelegramConnectionLifecycle,
+): Pick<TelegramBridgeSessionServiceRuntime, "polling" | "connection"> {
+  return explicitOnly ? { polling: { onSessionStart: async () => {} } } : { polling, connection };
+}
+
 export interface TelegramBridgeSessionLifecycleAssemblyDeps<
   TQueueItem,
   TModel = unknown,

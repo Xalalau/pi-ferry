@@ -6,7 +6,7 @@
 
 import { createHash } from "node:crypto";
 import { realpathSync } from "node:fs";
-import { homedir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import {
   basename,
   dirname,
@@ -16,6 +16,12 @@ import {
   resolve,
   sep,
 } from "node:path";
+
+// Process-wide storage and startup policy. Never redirect an acquired lease mid-run.
+const layout = process.env.PI_TELEGRAM_LAYOUT ?? "upstream";
+if (layout !== "upstream" && layout !== "managed") throw new Error("Unsupported PI_TELEGRAM_LAYOUT.");
+export const managedLayout = layout === "managed";
+const attachmentScratch = join(tmpdir(), "pi", "telegram", "attachments");
 
 export const TELEGRAM_DEFAULT_PROFILE_NAME = "default";
 
@@ -76,7 +82,7 @@ export function requireTelegramStoragePathReference(
 
 /** Telegram bridge configuration file (<agentDir>/telegram.json). */
 export function resolveTelegramConfigPath(): string {
-  return join(resolveAgentDir(), "telegram.json");
+  return managedLayout ? join(resolveAgentDir(), "extensions", "telegram", "config.json") : join(resolveAgentDir(), "telegram.json");
 }
 
 /**
@@ -109,7 +115,8 @@ function canonicalizeExistingPrefix(path: string): string {
 
 /** Telegram bridge temporary directory (<agentDir>/tmp/pi-telegram); releases before 0.52.0 used `tmp/telegram`. */
 export function resolveTelegramTempDir(agentDir = resolveAgentDir()): string {
-  return join(canonicalizeExistingPrefix(agentDir), "tmp", "pi-telegram");
+  const root = canonicalizeExistingPrefix(agentDir);
+  return managedLayout ? join(root, "extensions", "telegram", "state") : join(root, "tmp", "pi-telegram");
 }
 
 /** Consolidated-root service artifacts (transaction guards, staging and IPC), never session custody. */
@@ -135,7 +142,7 @@ export function resolveTelegramStatePath(agentDir = resolveAgentDir()): string {
 export function resolveTelegramAttachmentsDir(
   agentDir = resolveAgentDir(),
 ): string {
-  return join(resolveTelegramTempDir(agentDir), "attachments");
+  return managedLayout ? attachmentScratch : join(resolveTelegramTempDir(agentDir), "attachments");
 }
 
 /** Read-only pre-0.52.0 ownership file, consulted only to refuse a second poller beside a live older leader. */

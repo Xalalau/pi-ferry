@@ -2736,8 +2736,7 @@ export default function (
           suspend: textGroupRuntime.suspend,
         },
         delivery: deliveryLifecycleRuntime,
-        polling: lockedPollingRuntime,
-        connection: connectionLifecycle,
+        ...Lifecycle.telegramStartupPorts(Paths.managedLayout, lockedPollingRuntime, connectionLifecycle),
         settleSessionReplacement: sessionActionAssembly.settlement.onSessionStart,
         inboundWorker: {
           onSessionShutdown: updateAdmissionRuntimeBinding.onSessionShutdown,

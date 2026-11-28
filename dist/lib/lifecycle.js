@@ -306,6 +306,11 @@ export function createTelegramSessionGenerationFence(store, hooks) {
         },
     };
 }
+// A shared-profile host cannot interpret another namespace's PIDs or carry
+// connection intent across session replacements. Leave explicit commands intact.
+export function telegramStartupPorts(explicitOnly, polling, connection) {
+    return explicitOnly ? { polling: { onSessionStart: async () => { } } } : { polling, connection };
+}
 export function createTelegramBridgeSessionLifecycleDeps(ports) {
     return {
         contextStore: ports.contextStore,

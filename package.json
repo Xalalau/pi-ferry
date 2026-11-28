@@ -1,10 +1,7 @@
 {
   "name": "@llblab/pi-telegram",
   "version": "0.60.1",
-  "private": false,
-  "publishConfig": {
-    "access": "public"
-  },
+  "private": true,
   "description": "Telegram runtime adapter for Pi",
   "keywords": [
     "pi-package",
@@ -17,11 +14,11 @@
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "https://github.com/llblab/pi-telegram.git"
+    "url": "https://github.com/xalalau/ferry-agent.git"
   },
-  "homepage": "https://github.com/llblab/pi-telegram",
+  "homepage": "https://github.com/xalalau/ferry-agent",
   "bugs": {
-    "url": "https://github.com/llblab/pi-telegram/issues"
+    "url": "https://github.com/xalalau/ferry-agent/issues"
   },
   "engines": {
     "node": ">=22.19.0"

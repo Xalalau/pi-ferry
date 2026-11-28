@@ -158,6 +158,7 @@ export interface TelegramBridgeSessionServiceRuntime {
     };
     prepareThreadPreservationOnQuit?: (isSessionCurrent: () => boolean) => (() => Promise<void>) | undefined;
 }
+export declare function telegramStartupPorts(explicitOnly: boolean, polling: TelegramBridgeSessionServiceRuntime["polling"], connection: TelegramConnectionLifecycle): Pick<TelegramBridgeSessionServiceRuntime, "polling" | "connection">;
 export interface TelegramBridgeSessionLifecycleAssemblyDeps<TQueueItem, TModel = unknown> {
     contextStore: TelegramSessionContextStore<ExtensionContext>;
     queue: Omit<Queue.TelegramSessionLifecycleRuntimeDeps<ExtensionContext, TQueueItem, TModel>, "isSessionActive" | "stopPolling" | "clearPendingMediaGroups">;
