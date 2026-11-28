@@ -50,7 +50,7 @@ With the launch above, Pi creates an in-memory session in a private temporary di
 
 Ferry's **Commands** chooser reflects the connected versions. Use `/start` for the operator panel or `/help` for the catalogue. Opening menus does not call the model. See [Standalone commands](#standalone-commands) for the actions that do.
 
-Only completed, visible assistant text is published, not token deltas, tool blocks, structured reasoning or raw provider errors. A truncated, empty or over-64-KiB answer produces an error rather than a partial reply. The backend must separate reasoning from visible output; the worker cannot classify arbitrary prose. The basic model binding declares a 32K context and 4,096 output tokens; these are request settings, not hardware or model readiness checks. Limits include one inference request per ordinary turn, 2 MiB per model request, 4 MiB buffered SSE and a 120-second model deadline.
+The standalone worker publishes only completed, visible assistant text, not token deltas, tool blocks, structured reasoning or raw provider errors, and sends no live progress. (The live Pi Web connector additionally streams turn progress; see the [main README](../README.md#4-send-a-turn-from-ferry).) A truncated, empty or over-64-KiB answer produces an error rather than a partial reply. The backend must separate reasoning from visible output; the worker cannot classify arbitrary prose. The basic model binding declares a 32K context and 4,096 output tokens; these are request settings, not hardware or model readiness checks. Limits include one inference request per ordinary turn, 2 MiB per model request, 4 MiB buffered SSE and a 120-second model deadline.
 
 The model can offer ordinary follow-ups using the existing button syntax:
 

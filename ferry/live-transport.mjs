@@ -46,13 +46,18 @@ function privateLookup(host, _options, done) {
 const limit = 512 * 1024;
 const scoped = (data, fields) => data && Object.keys(data).length === fields.length && fields.every(k => Object.hasOwn(data,k) && mediaId(data[k]));
 const leaseFields = ['client_id','generation','id','lease'];
+// Transient progress snapshot: exactly the claim fence, a sequence and at most 64 blocks.
+const progressFields = [...leaseFields, 'sequence', 'blocks'];
+const progressBody = data => data && typeof data === 'object' && Object.keys(data).length === progressFields.length &&
+  progressFields.every((k, i) => Object.keys(data)[i] === k) && leaseFields.every(k => typeof data[k] === 'string') &&
+  Number.isSafeInteger(data.sequence) && data.sequence >= 1 && Array.isArray(data.blocks) && data.blocks.length <= 64;
 export function liveBridgeTransport(origin, token) {
   const target = ferryOrigin(origin);
   if (typeof token !== 'string' || token.length !== 53 || !credentialLike(token)) throw Error('Invalid Ferry bridge credential.');
   const client = target.startsWith('https://') ? https : http;
   // Do not inherit the Web host's global agents, proxy policy or TLS session cache.
   const agent = new client.Agent({ keepAlive: false, maxCachedSessions: 0, proxyEnv: {} });
-  const send = async (path, data, signal, { files, size, offer, admission } = {}) => {
+  const send = async (path, data, signal, { files, size, offer, admission, progress } = {}) => {
     let req, stream;
     try {
       const binary = size !== undefined;
@@ -62,8 +67,10 @@ export function liveBridgeTransport(origin, token) {
       if (binary) check(Number.isSafeInteger(size) && size >= 0 && size <= maxFile &&
         scoped(data,[...leaseFields,'file_id']));
       if (admission) check(scoped(data,leaseFields));
+      if (progress) check(progressBody(data));
       const body = files ? multipart(data, files) : JSON.stringify(data);
       if (!files && Buffer.byteLength(body) > limit) throw Error();
+      if (progress) check(!credentialLike(body)); // Ferry refuses it anyway; never put it on the wire.
       req = client.request(target + path, { agent, method: 'POST', signal: live,
         lookup: privateLookup, autoSelectFamily: false, rejectUnauthorized: true, maxHeaderSize: 16 * 1024,
         headers: { 'Content-Type': files ? body.type : 'application/json', Accept: binary ? 'application/octet-stream' : 'application/json',
@@ -83,7 +90,7 @@ export function liveBridgeTransport(origin, token) {
         for await (const chunk of res) { check(at + chunk.length <= size); chunk.copy(bytes,at); at += chunk.length; }
         check(at === size && res.complete); return bytes;
       }
-      if (files || admission) check(res.statusCode === 200);
+      if (files || admission || progress) check(res.statusCode === 200);
       if (admission) check(!res.headers['content-encoding']);
       const bytes = await boundedResponse(res, 'application/json', admission ? 256 : limit);
       const json = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
@@ -92,7 +99,10 @@ export function liveBridgeTransport(origin, token) {
         check(res.complete && /^[ \t\r\n]*\{[ \t\r\n]*"authorized"[ \t\r\n]*:[ \t\r\n]*true[ \t\r\n]*\}[ \t\r\n]*$/.test(json) && JSON.parse(json).authorized === true);
         return true;
       }
-      return JSON.parse(json);
+      const reply = JSON.parse(json);
+      // A 200 {"sequence": n} for exactly this snapshot; 409 ai_stale and the rest fail.
+      if (progress) check(res.complete && reply && typeof reply === 'object' && reply.sequence === data.sequence);
+      return reply;
     } catch {
       // Parser, DNS, TLS, socket and abort errors can all carry operator/server data.
       throw Error('Ferry request failed.');
@@ -101,5 +111,7 @@ export function liveBridgeTransport(origin, token) {
   return { claim: (data, signal, offer) => send('/api/v1/ai/claim', data, signal, { offer: offer === true && data?.controls_version === 2 }),
     attachment: (data, size, signal) => send('/api/v1/ai/attachment', data, signal, { size: size ?? NaN }),
     attachmentCheck: (scope, signal) => send('/api/v1/ai/attachment/check', scope, signal, { admission:true }),
-    result: (data, signal, files) => send('/api/v1/ai/result', data, signal, { files }) };
+    result: (data, signal, files) => send('/api/v1/ai/result', data, signal, { files }),
+    // Never renews the heartbeat; callers stop after the first failure.
+    progress: (data, signal) => send('/api/v1/ai/progress', data, signal, { progress: true }) };
 }

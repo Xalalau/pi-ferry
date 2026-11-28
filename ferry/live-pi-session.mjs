@@ -282,11 +282,11 @@ export function createLivePiSession({ findLive, createRegular, refreshIndex, arc
       return { items: policy.items, current: () => epoch === selectionEpoch && selected === s && granted(s) && s.templates === policy &&
         unchanged() && s.inner.thinkingLevel === thinking && policy.current() };
     },
-    async runTemplate(review, signal) {
+    async runTemplate(review, signal, progress) {
       check(review.current());
       const attempt = AbortSignal.any([signal]);
       reviewGuards.set(attempt, review.current);
-      try { return await this.run(review.text, attempt); } finally { reviewGuards.delete(attempt); }
+      try { return await this.run(review.text, attempt, undefined, progress); } finally { reviewGuards.delete(attempt); }
     },
     // Membership (including a stale original) for fail-closed lifecycle teardown only.
     isPublished: w => entries.has(byWrapper.get(w)?.id),
@@ -370,7 +370,8 @@ export function createLivePiSession({ findLive, createRegular, refreshIndex, arc
     // Route /compact to this notice BEFORE offering any remote confirmation.
     compactLocalNotice,
     compact: async () => { throw Error(compactLocalNotice); },
-    run: (text, signal, mediaJob) => exclusive(op => withPromptAdmission(op, async s => {
+    // `progress` is the worker's display-only reporter for this claimed model turn.
+    run: (text, signal, mediaJob, progress) => exclusive(op => withPromptAdmission(op, async s => {
       check(typeof text === 'string' && (text.trim() || mediaJob?.attachments?.length) && text.isWellFormed() && Buffer.byteLength(text) <= maxTextBytes && !credentialLike(text));
       const model = s.inner.model, stamp = commandStamp(s);
       const current = op.observe = () => {
@@ -405,7 +406,7 @@ export function createLivePiSession({ findLive, createRegular, refreshIndex, arc
           check(!vision || inline());
         }
         preflight(); voice?.assertCurrent(); unobserve?.(); unobserve = undefined; op.dispatched = true;
-        const result = await runTurn(s.w, text, op.signal, current, stage, voice);
+        const result = await runTurn(s.w, text, op.signal, current, stage, voice, progress);
         check(current() && idle(s));
         if (voice && !result.error) {
           const settled = checkpoint(s); await stage?.close(); stage = undefined;

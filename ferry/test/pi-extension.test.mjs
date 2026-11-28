@@ -67,6 +67,7 @@ test('Ferry registers its own commands and one guarded artifact tool; cancellati
   assert.equal(looked,false);
   await p.call('ferry-connect', 'never echo a pasted value'); assert.ok(!p.notices.join().includes('never echo'));
   await p.call('ferry-connect'); assert.equal(p.checks.length,1); assert.match(p.checks[0],/Unencrypted private network/); assert.match(p.checks[0],/tools and permissions/);
+  assert.match(p.checks[0],/Ferry participants can watch its thinking, tool calls and tool output live/);
   f.wrappers.clear(); assert.match(await p.call('ferry-connect'),/regular session/);
   p.ctx.hasUI = false; await p.call('ferry-connect'); assert.deepEqual(f.log, []);
 });

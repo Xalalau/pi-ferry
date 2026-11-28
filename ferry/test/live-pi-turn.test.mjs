@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { runLivePiTurn, liveOutputGrant, recordLiveContext } from '../live-pi-turn.mjs';
+import { createProgressReporter } from '../live-progress.mjs';
 
 // Only run the SDK in a child with a fresh HOME, cwd, agent dir, no inherited
 // credentials and a closed in-process model. Repo dependencies are SDK 1.0,
@@ -57,7 +58,13 @@ function fixture() {
     message(m); emit('turn_end', { message: m, toolResults: [] }); emit('agent_end', { messages, willRetry });
     owner = undefined; inner.isIdle = true; emit('agent_settled', { aborted: false }); dispatch.resolve();
   }
-  return { w, inner, run, stop, send: (text = '/literal',media) => runLivePiTurn(w, text, stop.signal, () => current,media), dispatch, emit,
+  // An assistant message streamed as Pi does: start, updates, then the final object.
+  function streamed(final, partials) {
+    emit('message_start', { message: { ...final, content: [] } });
+    for (const content of partials) emit('message_update', { message: { ...final, content } });
+    emit('message_end', { message: final }); observed.push(final); append({ type: 'message', message: final });
+  }
+  return { w, inner, run, stop, streamed, send: (text = '/literal',media,progress) => runLivePiTurn(w, text, stop.signal, () => current,media,undefined,progress), dispatch, emit,
     append, message, start, source, end, get sent() { return sent; }, get signal() { return agent.signal; },
     stale: () => { current = false; }, replaceSignal: () => { owner = new AbortController(); }, queue: () => { queued = true; },
     assertDone(count = 1, cancelled = 0) { assert.equal(dispatchCount, count); assert.equal(aborts, cancelled);
@@ -190,6 +197,45 @@ test('the registered recorder requires the observed source, exact session, curre
     assert.equal(reads,change === 'none' ? 1 : 0);
     f.dispatch.resolve(); rejected(await result); await assert.rejects(record()); f.assertDone();
   }
+});
+
+test('progress: snapshots of thinking, the tool call and text of our own turn only; a failing reporter never changes the result', async () => {
+  const thinking = { type: 'thinking', thinking: 'Check the files first.' }, bash = { type: 'toolCall', id: 'call', name: 'bash', arguments: { command: 'ls docs' } };
+  const toolUse = { role: 'assistant', stopReason: 'toolUse', content: [thinking, bash] };
+  const result = { role: 'toolResult', toolCallId: 'call', toolName: 'bash', content: [{ type: 'text', text: 'README.md' }], isError: false };
+  const tick = () => new Promise(resolve => setTimeout(resolve, 5));
+  const posted = [], fed = [], f = fixture();
+  const reporter = createProgressReporter({ signal: f.stop.signal, interval: 0, send: async body => { posted.push(body); return { sequence: body.sequence }; } });
+  const progress = { ...reporter, feed: e => { fed.push(e.type); reporter.feed(e); } }; // observe what the turn passes on
+  const pending = f.send('/literal', undefined, progress);
+  f.start(); f.message({ role: 'system', content: '', sections: { rules: 'x' } }); f.source();
+  f.streamed(toolUse, [[thinking], [thinking, { ...bash, arguments: {} }]]);
+  await tick(); // a snapshot is sent while the turn is still running
+  assert.ok(posted.length >= 1); assert.equal(posted[0].sequence, 1);
+  f.emit('tool_execution_start', { toolCallId: 'call', toolName: 'bash', args: bash.arguments });
+  f.emit('tool_execution_update', { toolCallId: 'call', toolName: 'bash', args: bash.arguments, partialResult: { content: [{ type: 'text', text: 'READ' }] } });
+  f.emit('tool_execution_end', { toolCallId: 'call', toolName: 'bash', result: { content: result.content }, isError: false });
+  f.message(result); f.emit('turn_end', { message: toolUse, toolResults: [result] }); f.emit('turn_start');
+  f.end(answer('Found README.md.'));
+  assert.deepEqual(await pending, { text: 'Found README.md.' }); f.assertDone();
+  assert.equal(fed[0], 'message_end', 'nothing before our own source message (agent_start, system patch)');
+  assert.deepEqual(posted.at(-1).blocks, [{ type: 'thinking', text: 'Check the files first.' },
+    { type: 'tool', name: 'bash', input: 'ls docs', output: 'README.md', status: 'done' }, { type: 'text', text: 'Found README.md.' }],
+    'the latest snapshot was flushed before the result returned');
+  assert.ok(posted.every((b, i) => b.sequence === i + 1));
+  const count = posted.length; reporter.feed({ type: 'message_end', message: answer('late') }); await tick();
+  assert.equal(posted.length, count, 'closed when the turn returned');
+  // Throwing or rejecting reporters and a transport failing every POST leave the result unchanged.
+  for (const broken of [{ feed() { throw Error('feed'); }, flush() { throw Error('flush'); }, close() { throw Error('close'); } },
+    { feed() {}, flush: () => Promise.reject(Error('flush')), close() {} },
+    createProgressReporter({ send: async () => { throw Error('409 ai_stale'); }, interval: 0 })]) {
+    const g = fixture(), run = g.send('/literal', undefined, broken);
+    g.start(); g.source(); await tick(); g.end(answer('Same answer.'));
+    assert.deepEqual(await run, { text: 'Same answer.' }); g.assertDone();
+  }
+  // A refused turn stays refused with a reporter attached.
+  const r = fixture(), refused = r.send('/literal', undefined, createProgressReporter({ send: async b => ({ sequence: b.sequence }), interval: 0 }));
+  r.start(); r.source(); r.emit('queue_update', { steering: ['other'], followUp: [] }); r.end(answer('private')); rejected(await refused); r.assertDone();
 });
 
 test('stop on matched active signal but uncooperative Pi: bounded, no success claim or retry', { timeout: 3000 }, async () => {

@@ -5,6 +5,7 @@ import { credentialLike } from './local.mjs';
 import { failure, maxTextBytes } from './views.mjs';
 import { createControls } from './controls.mjs';
 import { manifest, mediaId } from './media.mjs';
+import { createProgressReporter } from './live-progress.mjs';
 
 const opaque = value => typeof value === 'string' && value.length > 0 && value.length <= 256 && !/[^!-~]/.test(value);
 const hexId = () => randomBytes(16).toString('hex');
@@ -137,16 +138,22 @@ export async function runWorker({ transport, pi, signal, interval = 500, respect
                 } catch { denied = true; throw Error('Media admission not confirmed.'); }
                 finally { checking = false; }
               } } : undefined;
+              // Display-only live progress for this model turn, bound to its exact claim
+              // fence and abort signal. Commands and refused turns never get one.
+              let progress;
+              const reporter = () => progress = typeof transport.progress === 'function'
+                ? createProgressReporter({ signal, send: (data, sig) => transport.progress({ ...fence, ...data }, sig) }) : undefined;
               try {
                 // Only a claimed action can redeem a local template review. String
                 // prompts (including model-authored buttons) are never reinterpreted.
-                if (job.kind === 'action' && typeof prompt !== 'string') result = await pi.runTemplate(prompt, signal);
+                if (job.kind === 'action' && typeof prompt !== 'string') result = await pi.runTemplate(prompt, signal, reporter());
                 else {
                   const input = controls.turnText(prompt);
-                  result = Buffer.byteLength(input) <= maxTextBytes ? await pi.run(input, signal,mediaJob) : failure('Turn exceeds the input limit.');
+                  result = Buffer.byteLength(input) <= maxTextBytes ? await pi.run(input, signal, mediaJob, reporter()) : failure('Turn exceeds the input limit.');
                 }
               }
               catch { result = failure(respectSessionBusy ? 'Pi turn outcome not confirmed. Check Pi before sending again; nothing was retried.' : 'Local model unavailable; turn was not retried.'); }
+              finally { progress?.close(); } // Nothing transient may follow the result.
               turn.running = false;
               turn.interrupted = turn.cancel.signal.aborted && result.interrupted === true;
               if (active === turn && !live.aborted) {

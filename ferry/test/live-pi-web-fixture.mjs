@@ -21,6 +21,7 @@ writeFileSync(join(root,'.ferry-pi-private','bridge.token'),token,{mode:0o600});
 // in-memory duplex pair instead of a socket. No port is opened even on loopback.
 const generation = 'a'.repeat(32), origin = 'http://127.0.0.1:42817';
 let claims = 0, busyClaims = 0, clientId, nextId = 0, waiting, outstanding, protocolError;
+const progress = new Map(); // job id → posted snapshots, in order
 const unexpected = [];
 const bridge = http.createServer(async (req,res) => {
   try {
@@ -35,6 +36,12 @@ const bridge = http.createServer(async (req,res) => {
       const job = !body.busy || waiting?.payload.text === '/abort' ? waiting : null;
       if (job) { assert.equal(outstanding,undefined); outstanding = waiting; waiting = undefined; }
       reply = { generation, queue_count:0, job:job?.payload ?? null };
+    } else if (req.url === '/api/v1/ai/progress') {
+      // Transient progress: exactly the claimed job's fence, strictly increasing sequence.
+      assert.ok(outstanding,'progress only for a claimed job'); assert.deepEqual(Object.keys(body),['client_id','generation','id','lease','sequence','blocks']);
+      assert.equal(body.generation,generation); assert.equal(body.id,outstanding.payload.id); assert.equal(body.lease,outstanding.payload.lease);
+      const snapshots = progress.get(body.id) ?? []; assert.equal(body.sequence,snapshots.length+1);
+      snapshots.push(body.blocks); progress.set(body.id,snapshots); reply = { sequence: body.sequence };
     } else {
       assert.equal(req.url,'/api/v1/ai/result'); assert.equal(body.generation,generation);
       assert.equal(body.id,outstanding.payload.id); assert.equal(body.lease,outstanding.payload.lease);
@@ -91,6 +98,12 @@ try {
   assert.equal(answer.text,final); assert.ok(!answer.error);
   const ticket = answer.inline_keyboard.flat().find(b=>b.text==='Details')?.prompt; assert.match(ticket,/^ferry:follow:/);
   const next = await ferry('action',ticket); assert.equal(next.text,detail); assert.ok(!next.error);
+  // The real Web turn streamed its tool call and text; controls never stream.
+  assert.deepEqual([...progress.keys()],[answer.id,next.id]);
+  const streamed = progress.get(answer.id).at(-1), read = streamed.find(b=>b.type==='tool');
+  assert.deepEqual({...read,output:undefined},{type:'tool',name:'read',input:'proof.txt',output:undefined,status:'done'}); assert.ok(read.output.includes(proof));
+  assert.ok(streamed.some(b=>b.type==='text' && b.text.startsWith(final)));
+  assert.deepEqual(progress.get(next.id).at(-1),[{type:'text',text:detail}]);
   checkedToolFollowup(harness,count);
   assert.ok(calls.every(call => !call.tools.includes('ferry_attach') && !call.system.includes('[ferry_output_directory]')), 'legacy claim: no ambient, local, or misleading file delivery grant');
   const replay = await ferry('action',ticket); assert.equal(replay.error,true); assert.equal(calls.length,count+3);
@@ -156,6 +169,7 @@ try {
   assert.ok(transcript(second).includes(proof) && transcript(second).includes(follow)); assert.ok(!transcript(first).includes(remote));
   assert.equal(statSync(telegram).atimeMs,1000); assert.equal(readFileSync(telegram,'utf8'),'{}\n');
   for (const name of ['tmp/pi-telegram','tmp/telegram','extensions/telegram/config.json']) assert.ok(!existsSync(join(agentDir,name)));
+  assert.equal(progress.size,2,'no progress from controls, ordinary Web turns or after disconnect');
   assert.deepEqual(unexpected,[]); assert.ifError(protocolError);
 } finally { for (const w of wrappers) await w.shutdown(); bridge.close(); }
 console.log('LIVE_PI_WEB_OK');

@@ -5,7 +5,7 @@ import { readBridgeToken } from './local.mjs';
 import { registerMediaTool } from './media-tool.mjs';
 
 const service = Symbol.for('pi-ferry/live-pi-web/v1'); // Not the Telegram gateway or a session registry.
-const warning = 'People allowed to send to this shared Ferry Agent can ask this Pi to use its tools and permissions. Answers and returned files can reveal its existing context. With media support, submitted files may reach the configured model and remain in Pi history. Ferry can create new Pi sessions in this workspace. The model, files, extensions and approvals are those of this Pi. Share only with people you trust to operate it. Telegram is not disconnected.';
+const warning = 'People allowed to send to this shared Ferry Agent can ask this Pi to use its tools and permissions. Answers and returned files can reveal its existing context. With media support, submitted files may reach the configured model and remain in Pi history. While it works, Ferry participants can watch its thinking, tool calls and tool output live. Ferry can create new Pi sessions in this workspace. The model, files, extensions and approvals are those of this Pi. Share only with people you trust to operate it. Telegram is not disconnected.';
 const defaultOrigin = 'http://127.0.0.1:42817';
 // Hidden turn context (a `ferry.context` custom message after the input). It stays in
 // the transcript, so it names the Ferry message it belongs to rather than "this turn".
@@ -106,7 +106,7 @@ export function registerFerryExtension(pi, ports = defaultPorts, host = globalTh
         return value;
       };
       a.status = 'registering';
-      a.done = ports.worker({ pi: a.pi, transport: { claim, attachment:transport.attachment, attachmentCheck:transport.attachmentCheck, result: transport.result }, signal: a.controller.signal, respectSessionBusy: true })
+      a.done = ports.worker({ pi: a.pi, transport: { claim, attachment:transport.attachment, attachmentCheck:transport.attachmentCheck, result: transport.result, progress: transport.progress }, signal: a.controller.signal, respectSessionBusy: true })
         .catch(() => { a.failed = true; })
         .finally(async () => {
           ready.reject(Error('Worker stopped.')); a.status = 'disconnecting'; a.controller.abort();

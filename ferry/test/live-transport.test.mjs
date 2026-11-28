@@ -66,7 +66,7 @@ test('existing fixed JSON claim/result POSTs with the operator token; reject bad
   }
   t.mock.method(http.globalAgent, 'addRequest', () => { throw Error('unexpected global agent'); });
   const bridge = liveBridgeTransport(origin, secret), signal = new AbortController().signal;
-  assert.deepEqual(Object.keys(bridge).sort(), ['attachment', 'attachmentCheck', 'claim', 'result']);
+  assert.deepEqual(Object.keys(bridge).sort(), ['attachment', 'attachmentCheck', 'claim', 'progress', 'result']);
   await assert.rejects(bridge.result('é'.repeat(256 * 1024), signal), failed);
   await assert.rejects(bridge.claim({}, AbortSignal.abort(secret)), failed);
   await assert.rejects(bridge.claim({ toJSON() { throw Error(secret); } }, signal), failed);
@@ -167,4 +167,36 @@ test('HTTPS requires native chain and name checks and pins each connection to a 
   }
   assert.deepEqual(names, ['wrong.test.', ...Array(5).fill('ferry.test.')]);
   assert.equal(seen.length, 2); assert.deepEqual(seen[1], { sni: 'ferry.test', bearer: true });
+});
+
+test('progress: one fenced JSON snapshot per POST; only 200 {"sequence": n} succeeds; no request for a malformed or credential-bearing body', async t => {
+  const seen = [], secret = token();
+  let reply = (body, res) => res.end(JSON.stringify({ sequence: body.sequence }));
+  const port = await listen(t, http.createServer(async (req, res) => {
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    const body = JSON.parse(Buffer.concat(chunks)); seen.push([req.url, req.headers, body]);
+    res.setHeader('Content-Type', 'application/json'); reply(body, res);
+  }));
+  const bridge = liveBridgeTransport(`http://127.0.0.1:${port}`, secret), signal = new AbortController().signal;
+  const fence = { client_id: 'a'.repeat(32), generation: 'b'.repeat(32), id: 'c'.repeat(32), lease: 'opaque-lease' };
+  const body = { ...fence, sequence: 1, blocks: [{ type: 'thinking', text: 'plan' }, { type: 'tool', name: 'bash', input: 'ls', status: 'running' }] };
+  assert.deepEqual(await bridge.progress(body, signal), { sequence: 1 });
+  const [path, headers, sent] = seen[0];
+  assert.equal(path, '/api/v1/ai/progress'); assert.deepEqual(sent, body);
+  assert.ok(headers.authorization === `Bearer ${secret}`); assert.equal(headers['content-type'], 'application/json');
+  assert.equal(headers.accept, 'application/json'); assert.equal(headers['x-ferry-ai-media'], undefined); assert.equal(headers['x-ferry-ai-views'], undefined);
+  for (reply of [(_b, res) => res.writeHead(409).end('{"error":"ai_stale"}'), (_b, res) => res.writeHead(201).end('{"sequence":1}'),
+    (b, res) => res.end(JSON.stringify({ sequence: b.sequence + 1 })), (_b, res) => res.end('{}'), (_b, res) => res.end('not json'),
+    (_b, res) => res.writeHead(400).end('{"error":"credential"}')]) {
+    const n = seen.length; await assert.rejects(bridge.progress(body, signal), failed); assert.equal(seen.length, n + 1);
+  }
+  const n = seen.length;
+  for (const bad of [{ ...body, extra: 1 }, { ...fence, blocks: [], sequence: 1 }, { ...fence, sequence: 0, blocks: [] }, { ...fence, sequence: 1.5, blocks: [] },
+    { ...fence, sequence: 1, blocks: {} }, { ...fence, sequence: 1, blocks: Array(65).fill({ type: 'text', text: '' }) }, { ...fence, lease: 7, sequence: 1, blocks: [] },
+    { ...fence, sequence: 1, blocks: [{ type: 'text', text: 'leak ' + secret }] }, { ...fence, sequence: 1, blocks: [{ type: 'text', text: 'x'.repeat(512 * 1024) }] }, null]) {
+    await assert.rejects(bridge.progress(bad, signal), failed);
+  }
+  await assert.rejects(bridge.progress(body, AbortSignal.abort()), failed);
+  assert.equal(seen.length, n, 'refused before any request');
 });

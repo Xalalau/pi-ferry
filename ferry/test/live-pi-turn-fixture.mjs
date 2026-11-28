@@ -8,6 +8,7 @@ import { pathToFileURL } from 'node:url';
 import { runLivePiTurn } from '../live-pi-turn.mjs';
 import { registerFerryExtension } from '../pi-extension.mjs';
 import { stageMedia } from '../media-stage.mjs';
+import { createProgressReporter } from '../live-progress.mjs';
 
 const root = process.env.HOME, cwd = process.cwd();
 assert.match(root, /^\/tmp\/ferry-live-turn-[A-Za-z0-9]+$/);
@@ -46,7 +47,7 @@ wrapper = { inner, sessionId: inner.sessionId, cwd, sessionFile: inner.sessionMa
   isAlive: () => true, isRunning: () => !inner.isIdle, getDebugSnapshot: () => ({ run: { promptRunning: false, pendingPrompts: 0,
     mutatingCommands: 0, queuedMessages: inner.pendingMessageCount, runningTools: inner.agent.state.pendingToolCalls.size,
     waitingForMcp: false, replacement: null, bashRunning: inner.isBashRunning, compacting: inner.isCompacting, retrying: inner.isRetrying } }) };
-const run = (text, signal = new AbortController().signal) => runLivePiTurn(wrapper, text, signal, () => true);
+const run = (text, signal = new AbortController().signal, progress) => runLivePiTurn(wrapper, text, signal, () => true, undefined, undefined, progress);
 const msg = ai.fauxAssistantMessage, text = m => ai.contentText(m.content);
 const isContext = m => m.role === 'user' && text(m).startsWith('[Ferry turn context] The message above came from the shared Ferry Agent timeline.');
 try {
@@ -71,7 +72,16 @@ try {
     return msg([ai.fauxThinking('private reasoning'), { ...ai.fauxText('commentary'), textSignature: '{"v":1,"id":"c","phase":"commentary"}' },
       ai.fauxText('Final.<!-- withheld -->')]);
   }]);
-  assert.deepEqual(await run(literal), { text: 'Final.' });
+  // Live progress from the real event stream: posted snapshots, never part of the result.
+  const posted = [], progress = createProgressReporter({ send: async body => { posted.push(structuredClone(body)); return { sequence: body.sequence }; } });
+  assert.deepEqual(await run(literal, undefined, progress), { text: 'Final.' });
+  assert.ok(posted.length >= 2, 'snapshots while the turn runs'); assert.ok(posted.every((b, i) => b.sequence === i + 1));
+  const [said, read, ...rest] = posted.at(-1).blocks;
+  assert.deepEqual(said, { type: 'text', text: 'intermediate' });
+  assert.deepEqual({ ...read, output: undefined }, { type: 'tool', name: 'read', input: 'fixture.txt', output: undefined, status: 'done' });
+  assert.match(read.output, /test-tool-receipt/);
+  assert.deepEqual(rest, [{ type: 'thinking', text: 'private reasoning' }, { type: 'text', text: 'commentary' }, { type: 'text', text: 'Final.<!-- withheld -->' }]);
+  assert.ok(!JSON.stringify(posted).includes('phase'), 'no signatures');
   // No system patch: the input, then its hidden context, then the model's work.
   assert.deepEqual(entries.map(m => m.role), ['custom', 'custom', 'assistant', 'toolResult', 'assistant']);
   assert.equal(entries[0].customType, 'ferry.input'); assert.notEqual(entries[0].details.nonce, 'old');

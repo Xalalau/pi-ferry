@@ -44,8 +44,11 @@ export function liveVoiceEnabled(inner, message) {
   try { voice.assertCurrent(); return true; } catch { return false; }
 }
 
-export async function runLivePiTurn(wrapper, text, signal, isCurrent, media, voice) {
+// `progress` (optional) receives only events of THIS turn that the observer has
+// already accepted. It is display-only: it never decides or delays acceptance.
+export async function runLivePiTurn(wrapper, text, signal, isCurrent, media, voice, progress) {
   let unsubscribe, onStop, timer, disarm;
+  const succeed = async reply => { try { await progress?.flush(1000); } catch { /* display only */ } return reply; };
   try {
     if (signal.aborted) return unconfirmed();
     requireProof(typeof text === 'string' && (text.trim() || Array.isArray(media?.content)) && text.isWellFormed() &&
@@ -82,6 +85,10 @@ export async function runLivePiTurn(wrapper, text, signal, isCurrent, media, voi
     let invalid = false, wake;
     const abandon = new Promise(resolve => { wake = resolve; });
     function refuse() { invalid = true; wake(false); }
+    function report(event) {
+      if (!progress || invalid || !source) return;
+      try { progress.feed(event); } catch { /* Never into Pi. */ }
+    }
 
     // Check only the entries actually observed on this dispatch, stopping at the
     // admission leaf. In 1.6 custom message_end precedes persistence as a
@@ -193,6 +200,7 @@ export async function runLivePiTurn(wrapper, text, signal, isCurrent, media, voi
             break;
           default: refuse(); // queue changes, retry, compaction, boundary drafts, bash, unknown work
         }
+        report(event);
       } catch { refuse(); } // This listener must never throw into Pi or hold its event loop.
     }
     onStop = () => {
@@ -239,10 +247,11 @@ export async function runLivePiTurn(wrapper, text, signal, isCurrent, media, voi
       ? { ...failure('Shared Pi turn interrupted.'), interrupted: true } : unconfirmed();
     if (runSignal.aborted || assistant.stopReason !== 'stop') return withheld();
     const blocks = assistant.content.filter(visible), files = media?.files();
-    if (files?.length && blocks.every(b => typeof b.text === 'string' && !b.text.trim())) return { text:'', files };
+    if (files?.length && blocks.every(b => typeof b.text === 'string' && !b.text.trim())) return await succeed({ text:'', files });
     const result = finalReply({ role: 'assistant', stopReason: 'stop', content: blocks });
     const reply = files?.length && !result.error ? { ...result, files } : result;
-    if (!voice || reply.error) return reply;
+    if (reply.error) return reply;
+    if (!voice) return await succeed(reply);
     const confirmed = () => !invalid && settled && !signal.aborted && !runSignal.aborted && uncontested(true) && exactBranch();
     // A new disclosure after model execution: don't hand its answer to a
     // speech provider on an attachment grant lost during the turn.
@@ -250,9 +259,10 @@ export async function runLivePiTurn(wrapper, text, signal, isCurrent, media, voi
       requireProof(confirmed() && await Promise.race([voice.authorizeSpeech(), abandon]) === true && confirmed());
     }
     const spoken = await Promise.race([finalVoiceReply(voice,reply,blocks,confirmed), abandon]);
-    return spoken && confirmed() ? spoken : withheld();
+    return spoken && confirmed() ? await succeed(spoken) : withheld();
   } catch { return signal?.aborted ? unconfirmed() : withheld(); }
   finally {
+    try { progress?.close(); } catch { /* display only */ }
     disarm?.(); clearTimeout(timer);
     if (onStop) signal.removeEventListener('abort', onStop);
     unsubscribe?.();

@@ -31,7 +31,7 @@ assert.ok(loaded.has('ferry/pi-extension.mjs'));
 assert.ok(!loaded.has('ferry/worker.mjs'));
 // Qualify the production lazy branches' module resolution, NOT a live Web
 // activation, token read, SDK operation, or transport. No /ferry-connect here.
-for (const name of ['worker', 'queue-controls', 'live-connection', 'live-pi-session', 'live-pi-turn', 'live-transport', 'live-pi-web']) {
+for (const name of ['worker', 'queue-controls', 'live-connection', 'live-pi-session', 'live-pi-turn', 'live-progress', 'live-transport', 'live-pi-web']) {
   await import(new URL(`ferry/${name}.mjs`, base));
 }
 assert.ok(loaded.has('node_modules/@sinclair/typebox/build/esm/index.mjs'));
