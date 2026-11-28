@@ -1,15 +1,17 @@
-# Documentation Index
+# pi-ferry documentation
 
-Living index of project documentation in `/docs`.
+## Use Ferry with local Pi
 
-> Developer note: Pi executes the generated `dist/pi-telegram/index.js` entrypoint. After any project edit, run `npm run build` before `/reload`, restart, or live verification; otherwise the runtime can continue using stale compiled output.
+- [Operator quickstart](../README.md#quickstart) — enroll the browser, enable local AI, issue a private bridge token, start the connector and send a first turn.
+- [Connector reference](../ferry/README.md) — invocation, local model interface, job and reply behavior, offline diagnosis, tests and dependency notices.
+- [Ferry Web and Server guide](https://github.com/Xalalau/ferry/blob/main/docs/user-guide.md#local-ai) — the separate server's device settings, managed timeline and receipt UI.
 
-`public-api.md` is the canonical entrypoint for stable extension surfaces. Focused documents exist only when a surface has enough runtime rules to need a dedicated standard.
+## Telegram compatibility
 
-## Documents
+These documents describe the retained Telegram implementation and its extension APIs. They are not prerequisites or a list of supported controls for Ferry. Pi loads `dist/pi-telegram/index.js` for the default Telegram extension; Telegram development uses `npm run build` before reloading that extension. The standalone Ferry worker is a different entrypoint.
 
-- [service-host.md](./service-host.md) — Fork provenance, managed storage, isolated tests and the optional service-owned Web entrypoint
-
+- [Telegram companion guide](./telegram-companion.md) — original Telegram setup, features, command tables, safety and development workflow.
+- [service-host.md](./service-host.md) — installed patch provenance, managed storage, isolated tests and the optional service-owned Web entrypoint.
 - [architecture.md](./architecture.md) — Overview of the Telegram bridge runtime, optional profile isolation, queueing model and Normal/Priority/Steer plus Keep/Skip reaction policy, native Rich Markdown delivery, UI/compat rendering, interactive controls, [composable interaction-surface target contract](./architecture.md#composable-interaction-surfaces-planned), and [planned runtime self-healing](./architecture.md#runtime-self-healing-high-priority-planned)
 - [public-api.md](./public-api.md) — Stable public API map: package entrypoints, commands, config, assistant markup, extension APIs, smoke examples, compatibility boundaries, the unreleased Confirm/Choice/Task View and Artifact contracts, and [planned declarative UI markup](./public-api.md#declarative-ui-markup-planned)
 - [delivery.md](./delivery.md) — Target-aware companion delivery contract for operational views, logical message handles, target scopes, lifecycle fencing, and leader/follower transport
