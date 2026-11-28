@@ -318,6 +318,19 @@ test('old picker tickets and numbered snapshots do not select a successor after 
   }
 });
 
+test('live /sessions views say that only sessions shared with Ferry are listed', async () => {
+  const { createControls } = await import('../controls.mjs');
+  const {pi,share} = fixture(), a = share('source-pi'); pi.attachPublished(a);
+  const controls = createControls(pi), cmd = text => controls.command(text,{signal:signal(),busy:false,queued:0});
+  const note = 'Only sessions shared with Ferry are listed. To add one, open it in Pi Web and run /ferry-share.';
+  assert.equal((await cmd('/sessions')).text, `Shared sessions\n${note}`);
+  for (const group of ['active','archived']) {
+    const [title, subtitle] = (await cmd(`/sessions ${group}`)).text.split('\n');
+    assert.match(title, /^(Active|Archived) sessions — page 1\/1$/); assert.equal(subtitle, note);
+  }
+  pi.close();
+});
+
 test('unknown or foreign activity prevents idle work, including a single Web prompt with no queued prompts', async () => {
   const {pi,share} = fixture(), s = share('activity-pi'); pi.attachPublished(s);
   for (const [k,v] of Object.entries({promptRunning:true, queuedMessages:1, pendingPrompts:1, mutatingCommands:1, runningTools:1,

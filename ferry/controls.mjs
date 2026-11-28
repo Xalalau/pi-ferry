@@ -42,6 +42,8 @@ const fixed = new Map(Object.entries({ 'menu:model': '/model', 'menu:thinking': 
   'menu:settings': '/settings', 'settings:list': '/settings', 'menu:back': '/start' }));
 const detached = 'No selected session. Use /sessions or /new.';
 const stale = 'This choice expired or its session changed. Open the menu again.';
+// Live /sessions lists only explicit publications, never every Pi Web conversation. Say so on every sessions view.
+const sharedOnly = 'Only sessions shared with Ferry are listed. To add one, open it in Pi Web and run /ferry-share.';
 const cleanName = value => typeof value === 'string' && value.isWellFormed() && !/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(value) && !credentialLike(value) && Buffer.byteLength(value) <= 80;
 const modelId = id => typeof id === 'string' && /^[a-z\d][a-z\d.:/_-]{0,127}$/i.test(id) && !/\s|:\/\//.test(id) && !credentialLike(id);
 const providerId = id => modelId(id) && !id.includes('/');
@@ -347,7 +349,7 @@ export function createControls(pi, { now = () => performance.now() } = {}) {
       const title = listing.group === 'archived' ? 'Archived' : 'Active';
       const hint = !writable ? 'Browsing only. Switching requires an idle session and empty Ferry queue.' :
         selectable ? 'Select a number below or use /sessions <number> within five minutes.' : 'Open the category again to refresh.';
-      return { text: `${title} sessions — page ${page}/${pages}\n\n${lines.join('\n') || 'No sessions.'}\n\n${hint}` +
+      return { text: `${title} sessions — page ${page}/${pages}${live ? '\n' + sharedOnly : ''}\n\n${lines.join('\n') || 'No sessions.'}\n\n${hint}` +
         (page < pages ? `\n/sessions page ${page + 1}` : ''), inline_keyboard: keyboard };
     }
     async function hostCommand(name, args, choose) {
@@ -360,7 +362,7 @@ export function createControls(pi, { now = () => performance.now() } = {}) {
             const archived = (await directory('archived')).some(x => x.id === origin); check();
             if (changeable()) rows.push([{ text: archived ? 'Restore selected session' : 'Archive selected session', command: ticket({ kind: 'archive', before: archived }) }]);
           }
-          return { text: live ? 'Shared sessions\nOnly conversations explicitly shared with this receiver are listed. To add another, run /ferry-share in that Pi Web conversation.' : 'Sessions · Choose a category.', inline_keyboard: rows };
+          return { text: live ? `Shared sessions\n${sharedOnly}` : 'Sessions · Choose a category.', inline_keyboard: rows };
         }
         const group = !choose && sessionGroup(args), page = !choose && /^page ([1-9]\d{0,2})$/.exec(args);
         if (group) { snapshot = undefined; return sessionPage(group, 1); }

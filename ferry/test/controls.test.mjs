@@ -106,7 +106,7 @@ test('directory port: stable 12-item page snapshots, source/expiry/replay and mi
   let listed=[...rows], selected=rows[0], clock=0, writes=0;
   const pi={info:()=>({...selected, model:'mock',thinking:'off'}), state:()=> 'idle', listSessions:async()=>listed, async selectSession(id){ writes++; selected=listed.find(r=>r.id===id); }};
   const c=createControls(pi,{now:()=>clock}), cmd=(s,ctx={})=>c.command(s,{...base,...ctx});
-  let v=await cmd('/sessions active'); assert.match(v.text,/page 1\/2/); assert.doesNotMatch(v.text,/13\.|TRANSCRIPT/);
+  let v=await cmd('/sessions active'); assert.match(v.text,/page 1\/2/); assert.doesNotMatch(v.text,/13\.|TRANSCRIPT|shared with Ferry/);
   const old=secretPick(v,/^2$/); listed.reverse(); v=await cmd('/sessions page 2'); assert.match(v.text,/13\. Name 13/); assert.ok((await cmd(old)).error);
   assert.ok(!(await cmd('/sessions 13')).error); assert.equal(selected,rows[12]); assert.equal(writes,1);
   await cmd('/sessions active'); assert.ok((await cmd('/sessions ferry-unit-')).error); assert.ok((await cmd('/sessions 999')).error);
