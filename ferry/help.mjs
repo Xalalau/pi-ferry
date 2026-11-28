@@ -1,23 +1,30 @@
 // Offline help for the explicit Ferry connector; no profile, SDK or network imports.
-export const usage = `Pi for Ferry — local connector
+export const usage = `Pi for Ferry — standalone local connector
 
-From the pi-ferry checkout:
-  node ferry/connect.mjs --ferry-origin http://127.0.0.1:8080 \\
-    --token-file /absolute/private/path/bridge.token \\
-    --model-origin http://127.0.0.1:8081 --model-id YOUR_LOCAL_MODEL_ID
+1. In a joined Ferry browser, open Settings → Integrations → AI compatibility.
+   Turn it on and choose Generate AI token. Confirm with your existing local app
+   password if a local lock is set. The AI token is shown only once. Save it in
+   an owner-only file (0600 or 0400) inside a private directory (0700).
+   Manage API tokens is for other integrations. Its ordinary API tokens
+   (Read only or Read and write) cannot replace an AI token.
+2. Have your local streaming OpenAI-compatible model server running. From the
+   pi-ferry checkout, substitute the actual ports, absolute file path and model ID:
 
-1. Join Ferry in a browser. In Settings → AI integrations, copy your device ID.
-   Add this ID to FERRY_AI_OPERATOR_DEVICE_IDS on Ferry Server, then restart that server.
-2. Turn on Enable local AI. In Settings → Integrations → Manage tokens, issue
-   an AI bridge token for the managed timeline. Keep it in an owner-only file
-   (0600) inside a private directory (0700). Never pass the token itself in argv.
-3. Start your local OpenAI-compatible streaming model server separately.
-   Replace both example ports and the model ID above with your actual listeners.
-   Both HTTP origins must use literal loopback and be distinct.
-4. Run one connector in the foreground. Open the Agent timeline in Ferry;
-   wait for Connector online. Type /start for the panel, or type an ordinary message.
-   Use Ctrl-C to stop the connector. Closing a browser does not stop it.
+   node ferry/connect.mjs --ferry-origin http://127.0.0.1:42817 \\
+     --token-file /absolute/private/path/bridge.token \\
+     --model-origin http://127.0.0.1:8081 --model-id YOUR_LOCAL_MODEL_ID
 
-No Telegram account, bot, chat ID, or Telegram receiver is required.
-Read ferry/README.md for provisioning, command behavior, privacy, and recovery.
+   Pass the file path, never the token value. Both origins must be literal HTTP
+   loopback on different ports. Repeat --model-id for up to 16 distinct models
+   on that endpoint (first is default). Repeat --reasoning-model-id only for
+   listed models that support reasoning levels.
+3. Open the managed Agent timeline. Wait for Connector online, then send /start
+   for the panel or /help for all 16 commands. In standalone mode /sessions
+   lists only this worker's in-memory sessions. /compact asks for confirmation
+   before summarizing context. Prompts and replies are shared Ferry history.
+4. Ctrl-C stops the worker; closing the browser does not. Use Settings →
+   Integrations → Manage AI token on the issuing device to regenerate or revoke it.
+
+No Telegram account, bot or receiver is required. See ferry/README.md for the
+command reference, credential file requirements, diagnostics and recovery.
 `;

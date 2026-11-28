@@ -2,7 +2,7 @@
 
 ## Use Ferry with local Pi
 
-- [Operator quickstart](../README.md#quickstart) — enroll the browser, enable local AI, issue a private bridge token, start the connector and send a first turn.
+- [Operator quickstart](../README.md#quickstart) — in Ferry’s Integrations settings, turn on **AI compatibility**, generate an **AI token**, and use it to start pi-ferry. Ordinary **API tokens** are for scripts and apps, not the connector.
 - [Connector reference](../ferry/README.md) — invocation, local model interface, job and reply behavior, offline diagnosis, tests and dependency notices.
 - [Ferry Web and Server guide](https://github.com/Xalalau/ferry/blob/main/docs/user-guide.md#local-ai) — the separate server's device settings, managed timeline and receipt UI.
 
