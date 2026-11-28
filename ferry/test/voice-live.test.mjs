@@ -117,6 +117,11 @@ for (const fault of ['recalled-last-read','recalled-no-speech','disconnected-las
         fence ??= {client_id:data.client_id,generation,id,lease};
         return res.end(JSON.stringify({generation,media_version:1,queue_count:0,job:first ? {id,lease,kind:'prompt',text:'Private caption',...(!typed && {attachments:[file,another]})} : null}));
       }
+      if (req.url === '/api/v1/ai/progress') {
+        // Display-only snapshots of the running Pi turn; never part of the admission phases.
+        const {sequence,blocks,...scope} = data; assert.deepEqual(scope,fence); assert.ok(Array.isArray(blocks));
+        return res.end(JSON.stringify({sequence}));
+      }
       if (req.url.endsWith('/attachment')) {
         const expected = events.length === 0 ? file : another; assert.deepEqual(data,{...fence,file_id:expected.id});
         events.push(expected.name); res.writeHead(200,{'content-type':'application/octet-stream'}).end(bytes());
