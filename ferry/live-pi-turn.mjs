@@ -24,6 +24,19 @@ const starting = new WeakMap();
 export const isLivePiInput = (inner, message) => message?.customType === 'ferry.input' &&
   typeof message.details?.nonce === 'string' && starting.get(inner)?.matches(message) === true;
 export const liveOutputGrant = (inner, message) => isLivePiInput(inner,message) ? starting.get(inner).output : undefined;
+const maxContextBytes = 16 * 1024;
+
+// Turn instructions travel as ONE hidden custom message that Pi's run preparation
+// appends right after the Ferry input, never as system prompt options: a per-turn
+// system patch is folded into the prompt head and defeats provider prefix caching.
+// Record the exact text before the run starts so the observer can match it.
+export function recordLiveContext(inner, message, text) {
+  const armed = isLivePiInput(inner, message) && starting.get(inner);
+  if (!armed || armed.locked || armed.context !== undefined || typeof text !== 'string' || !text.trim() ||
+      !text.isWellFormed() || Buffer.byteLength(text) > maxContextBytes || credentialLike(text)) return false;
+  armed.context = text;
+  return true;
+}
 
 export function liveVoiceEnabled(inner, message) {
   const voice = isLivePiInput(inner,message) && starting.get(inner).voice;
@@ -59,8 +72,13 @@ export async function runLivePiTurn(wrapper, text, signal, isCurrent, media, voi
     const content = media?.content ?? text;
     const input = { customType: 'ferry.input', details: { nonce }, content, display: true };
     const matches = m => m.customType === input.customType && m.details?.nonce === nonce && m.content === content && m.display === true;
+    // Idle test and call are synchronous; _startRun takes the busy flag before
+    // its first await. The extension may record this turn's context text on it.
+    const armed = { matches, voice }, spent = new Set();
+    const contextMatches = m => typeof armed.context === 'string' && m.customType === 'ferry.context' &&
+      m.details?.nonce === nonce && m.content === armed.context && m.display === false;
     const seen = [], metadata = new Set(), calls = new Map(), executing = new Set();
-    let runSignal, source, open, assistant, turnOpen = false, ended = false, settled = false, issuedAbort = false;
+    let runSignal, source, context, open, assistant, turnOpen = false, ended = false, settled = false, issuedAbort = false;
     let invalid = false, wake;
     const abandon = new Promise(resolve => { wake = resolve; });
     function refuse() { invalid = true; wake(false); }
@@ -76,8 +94,8 @@ export async function runLivePiTurn(wrapper, text, signal, isCurrent, media, voi
         if (!e) return false;
         if (!metadata.has(e)) {
           if (!i) return false;
-          const m = seen[--i];
-          if (m === source ? e.type !== 'custom_message' || !matches(e) : e.type !== 'message' || e.message !== m) return false;
+          const m = seen[--i], custom = m === source ? matches : m === context ? contextMatches : undefined;
+          if (custom ? e.type !== 'custom_message' || !custom(e) : e.type !== 'message' || e.message !== m) return false;
         }
         id = e.parentId;
       }
@@ -99,6 +117,7 @@ export async function runLivePiTurn(wrapper, text, signal, isCurrent, media, voi
         const m = event.message;
         if (event.type === 'agent_start') {
           requireProof(!runSignal && agent.signal instanceof AbortSignal && !agent.signal.aborted);
+          armed.locked = true; // before_agent_start has run; no later context recording.
           // _recordSelection may silently persist the PRE-EXISTING selection
           // immediately before agent.prompt (model, then thinking). Don't mistake
           // that for input, nor skip an arbitrary leaf change during preflight.
@@ -130,8 +149,10 @@ export async function runLivePiTurn(wrapper, text, signal, isCurrent, media, voi
           case 'message_start':
             requireProof(turnOpen && !open);
             if (m.role === 'system') requireProof(!seen.length && m.content === ''); // SDK loadout patch before source
-            else if (m.role === 'custom') requireProof(!source && matches(m));
-            else if (m.role === 'assistant') requireProof(source && !assistant);
+            // _prepareRun: trigger, then nextTurn messages, then handler messages. Only
+            // our armed context may follow the source, immediately and exactly once.
+            else if (m.role === 'custom') requireProof(source ? !context && seen.at(-1) === source && contextMatches(m) : matches(m));
+            else if (m.role === 'assistant') requireProof(source && !assistant && (armed.context === undefined || context));
             else requireProof(m.role === 'toolResult' && calls.has(m.toolCallId) && calls.get(m.toolCallId) === m.toolName);
             open = m;
             break;
@@ -141,7 +162,10 @@ export async function runLivePiTurn(wrapper, text, signal, isCurrent, media, voi
           case 'message_end':
             requireProof(open && (m.role === 'assistant' ? open.role === 'assistant' : m === open));
             open = undefined; seen.push(m);
-            if (m.role === 'custom') { requireProof(matches(m)); source = m; }
+            if (m.role === 'custom') {
+              if (source) { requireProof(!context && contextMatches(m)); context = m; }
+              else { requireProof(matches(m)); source = m; }
+            }
             if (m.role === 'toolResult') calls.delete(m.toolCallId);
             if (m.role === 'assistant') {
               assistant = m;
@@ -189,9 +213,6 @@ export async function runLivePiTurn(wrapper, text, signal, isCurrent, media, voi
     unsubscribe = inner.subscribe(observe);
     signal.addEventListener('abort', onStop, { once: true });
     requireProof(!invalid && !signal.aborted && uncontested(true) && sessionManager.getLeafId() === base);
-    // Idle test and call are synchronous; _startRun takes the busy flag before
-    // its first await. Keep a rejection handler even if stop/contamination wins.
-    const armed = { matches, voice }, spent = new Set();
     if (media?.outputDir) {
       const available = () => starting.get(inner) === armed && !invalid && !ended && !signal.aborted && uncontested();
       armed.output = { dir: media.outputDir, available,
@@ -210,6 +231,7 @@ export async function runLivePiTurn(wrapper, text, signal, isCurrent, media, voi
     }
     requireProof(!starting.has(inner)); starting.set(inner, armed);
     disarm = () => { if (starting.get(inner) === armed) starting.delete(inner); };
+    // Keep a rejection handler even if stop/contamination wins.
     const dispatch = inner.sendCustomMessage(input, { triggerTurn: true }).then(() => true, () => false);
     const done = await Promise.race([dispatch, abandon]);
     if (!done || invalid || !settled || !uncontested(true) || !exactBranch()) return signal.aborted ? unconfirmed() : withheld();

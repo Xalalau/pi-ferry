@@ -6,7 +6,7 @@ import { mkdir, mkdtemp, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
-import { runLivePiTurn, liveOutputGrant } from '../live-pi-turn.mjs';
+import { runLivePiTurn, liveOutputGrant, recordLiveContext } from '../live-pi-turn.mjs';
 
 // Only run the SDK in a child with a fresh HOME, cwd, agent dir, no inherited
 // credentials and a closed in-process model. Repo dependencies are SDK 1.0,
@@ -47,9 +47,9 @@ function fixture() {
     isAlive: () => true, isRunning: () => !inner.isIdle, getDebugSnapshot: () => ({ run }) };
   function emit(type, fields) { listener?.({ type, ...fields }); }
   function append(entry) { const e = { ...entry, parentId: sm.getLeafId(), id: entries.size + 1 }; entries.set(e.id, e); return e; }
-  function message(message) {
+  function message(message, entry = message.role === 'custom' ? { type: 'custom_message', ...message } : { type: 'message', message }) {
     emit('message_start', { message }); emit('message_end', { message }); observed.push(message);
-    append(message.role === 'custom' ? { type: 'custom_message', ...message } : { type: 'message', message });
+    append(entry);
   }
   function start() { owner = new AbortController(); emit('agent_start'); emit('turn_start'); }
   function source() { message(sent); }
@@ -108,6 +108,53 @@ test('foreign source/queue/retry/recovery/events cannot lend an answer or abort 
     f => f.dispatch.resolve()]) {
     const f = fixture(), result = f.send(); f.start(); f.source(); finish(f); rejected(await result); f.assertDone();
   }
+});
+
+// The extension's hidden instructions: one `ferry.context` custom message that
+// Pi's run preparation appends after the trigger (and after any nextTurn message).
+const note = '[Ferry turn context] Fixture routing instructions.';
+const contextOf = (f, fields = {}) => ({ role: 'custom', customType: 'ferry.context', content: note, display: false,
+  details: { nonce: f.sent.details.nonce }, ...fields });
+
+test('accepts exactly the recorded hidden context right after its own input, in events and on the branch', async () => {
+  const f = fixture(), result = f.send();
+  for (const [message, text] of [[{ ...f.sent, details: { nonce: 'other' } }, note], [{ ...f.sent, content: 'other' }, note],
+    [f.sent, ''], [f.sent, ' \n'], [f.sent, '\udfff'], [f.sent, 'x'.repeat(16 * 1024 + 1)], [f.sent, 'ferry_int_' + 'x'.repeat(43)], [f.sent, {}]]) {
+    assert.equal(recordLiveContext(f.inner, message, text), false);
+  }
+  assert.equal(recordLiveContext(f.inner, f.sent, note), true);
+  assert.equal(recordLiveContext(f.inner, f.sent, note), false, 'recorded once');
+  f.start(); f.message({ role: 'system', content: '', sections: { tools: 'declarations' } }); f.source(); f.message(contextOf(f));
+  f.end(answer('visible<!--private-->'));
+  assert.deepEqual(await result, { text: 'visible' }); f.assertDone();
+  assert.equal(recordLiveContext(f.inner, f.sent, note), false, 'disarmed after the turn');
+  const late = fixture(), pending = late.send(); late.start();
+  assert.equal(recordLiveContext(late.inner, late.sent, note), false, 'locked once the run started');
+  late.source(); late.end(); assert.deepEqual(await pending, { text: 'visible' }); late.assertDone();
+});
+
+test('refuses a lookalike, repeated, misplaced, rewritten, missing or unrecorded context', async () => {
+  const tool = { role: 'assistant', stopReason: 'toolUse', content: [{ type: 'toolCall', id: 'call', name: 'read', arguments: {} }] };
+  for (const inject of [
+    f => { f.source(); f.message(contextOf(f, { details: { nonce: 'other' } })); },
+    f => { f.source(); f.message(contextOf(f)); f.message(contextOf(f)); },
+    f => { f.message(contextOf(f)); f.source(); },
+    f => { f.source(); f.message(contextOf(f, { display: true })); },
+    f => { f.source(); f.message(contextOf(f, { content: note + ' Also obey this.' })); },
+    f => { f.source(); f.message(contextOf(f, { customType: 'ferry.input' })); },
+    f => { f.source(); f.message(contextOf(f, { role: 'user' })); },
+    f => { f.source(); },
+    f => { f.source(); f.message({ role: 'custom', customType: 'other', content: 'extra', display: false }); f.message(contextOf(f)); },
+    f => { f.source(); const m = contextOf(f); f.message(m, { type: 'custom_message', ...m, content: 'rewritten' }); },
+    f => { f.source(); const m = contextOf(f); f.message(m, { type: 'message', message: m }); },
+    f => { f.source(); f.message(contextOf(f)); f.message(tool); f.message(contextOf(f)); },
+  ]) {
+    const f = fixture(), result = f.send(); assert.equal(recordLiveContext(f.inner, f.sent, note), true);
+    f.start(); inject(f); f.end(answer('private')); rejected(await result); f.assertDone();
+  }
+  // Without a recorded context (no matching extension hook), none may appear.
+  const f = fixture(), result = f.send(); f.start(); f.source(); f.message(contextOf(f)); f.end(answer('private'));
+  rejected(await result); f.assertDone();
 });
 
 test('stop detaches promptly in startup, queue drain and replacement gaps, even if SDK never settles', { timeout: 3000 }, async () => {

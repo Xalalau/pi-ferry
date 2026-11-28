@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { duplexPair } from 'node:stream';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
-import { root, agentDir, workspace, marker, proof, remote, follow, final, detail, firstOnly, secondOnly, prepareProfile, sessions, web, checkVisible, checkedToolFollowup } from './live-pi-web-session-fixture.mjs';
+import { root, agentDir, workspace, marker, proof, remote, follow, final, detail, firstOnly, secondOnly, ferryNote, systemPatches, prepareProfile, sessions, web, checkVisible, checkedToolFollowup } from './live-pi-web-session-fixture.mjs';
 
 const [pkg] = process.argv.slice(2);
 prepareProfile({packages:[fileURLToPath(new URL('../pi-extension.mjs',import.meta.url))]});
@@ -67,6 +67,7 @@ try {
   await web(first,firstOnly); await web(second,secondOnly); checkVisible(harness);
   assert.ok(calls.every(call => !call.system.includes('shared Ferry Agent timeline')), 'ordinary Pi inputs are not Ferry turns');
   const count = calls.length; assert.equal(count,2,wrappers.map(w=>w.inner.messages.at(-1)?.errorMessage).join('; ')); assert.equal(claims,0,'no auto-connect');
+  const patches = systemPatches(second);
   await web(first,'/ferry-connect');
   const messages = w => logs.get(w).filter(e=>e.method==='notify').map(e=>e.message).join('\n');
   assert.match(messages(first),/Connected\. Open Agent/,messages(first)); assert.ok(claims>0);
@@ -90,6 +91,14 @@ try {
   checkedToolFollowup(harness,count);
   assert.ok(calls.every(call => !call.tools.includes('ferry_attach') && !call.system.includes('[ferry_output_directory]')), 'legacy claim: no ambient, local, or misleading file delivery grant');
   const replay = await ferry('action',ticket); assert.equal(replay.error,true); assert.equal(calls.length,count+3);
+  // An ordinary Web turn on the same, still selected session right after Ferry
+  // turns: no system patch and the very same head, so the provider prefix cache holds.
+  await web(second,'Ordinary Web turn while shared.'); assert.equal(calls.length,count+4);
+  const shared = calls.at(-1), remoteHead = calls.at(-2);
+  assert.equal(shared.w,second); assert.match(shared.input,/Ordinary Web turn while shared/); assert.equal(shared.context,false);
+  assert.equal(shared.system,remoteHead.system); assert.deepEqual(shared.tools,remoteHead.tools);
+  assert.ok(shared.messages.includes(ferryNote),'the earlier Ferry context remains history, not a system prompt');
+  assert.equal(systemPatches(second),patches,'no system patch from Ferry or the ordinary turn');
   // A local command itself increments Web's mutatingCommands. It must be
   // possible to withdraw the issuing unselected wrapper without closing A.
   assert.match((await ferry('command',`/sessions ${first.sessionId}`)).text,/Connected to Fixture shared first/);
@@ -97,7 +106,7 @@ try {
   await status(first,/shared and selected/); await status(second,/not shared/);
   const remaining = await ferry('command','/sessions active'); assert.match(remaining.text,/Fixture shared first/); assert.doesNotMatch(remaining.text,/Fixture private second/);
   assert.equal((await ferry('command',`/sessions ${second.sessionId}`)).error,true);
-  await web(second,'Private Web input after withdrawal.'); assert.equal(calls.length,count+4);
+  await web(second,'Private Web input after withdrawal.'); assert.equal(calls.length,count+5);
   assert.equal(calls.at(-1).w,second); assert.match(calls.at(-1).input,/Private Web input after withdrawal/);
   const ordinary = calls.at(-1);
   assert.ok(ordinary.messages.includes(final) && ordinary.messages.includes('shared Ferry Agent timeline'),'previous shared history remains');
@@ -118,7 +127,7 @@ try {
   assert.equal(fresh.sessionFile,freshRow.path); assert.ok(existsSync(freshRow.path));
   assert.deepEqual(fresh.inner.getActiveToolNames(),tools.get(first)); tools.set(fresh,tools.get(first));
   inners.set(fresh,fresh.inner); assert.ok(!fresh.inner.messages.some(m=>m.role==='assistant'));
-  assert.ok(fresh.inner.systemPrompt.includes(marker)); assert.equal(calls.length,count+4);
+  assert.ok(fresh.inner.systemPrompt.includes(marker)); assert.equal(calls.length,count+5);
   // This turn belongs to Web, not Ferry. Even when it is on Ferry's selected
   // wrapper neither a remote /abort nor stopping the connector may cancel it.
   const hold = Promise.withResolvers(); let localSignal;

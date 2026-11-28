@@ -11,6 +11,12 @@ export const remote = 'Inspect the fixture file.', follow = 'Give more detail.';
 export const final = 'File checked.', detail = 'Follow-up stayed in the second Web session.';
 export const firstOnly = 'First Web session private history.', secondOnly = 'Second Web session local history.';
 export const workspace = process.cwd(), { HOME:root, PI_CODING_AGENT_DIR:agentDir } = process.env;
+export const ferryNote = '[Ferry turn context] The message above came from the shared Ferry Agent timeline.';
+const isFerryContext = m => m?.role === 'user' && Array.isArray(m.content) && m.content[0]?.type === 'text' && m.content[0].text.startsWith(ferryNote);
+// The message a model request answers: a Ferry turn's hidden context follows its input.
+export const lastInput = messages => messages.at(isFerryContext(messages.at(-1)) ? -2 : -1);
+// System messages recorded on a session's branch: Pi folds them into the prompt head.
+export const systemPatches = w => w.inner.sessionManager.getBranch().filter(e => e.type === 'message' && e.message.role === 'system').length;
 
 export function prepareProfile(settings = {}, modelOptions = {}, twinProviders = false) {
   assert.ok(/^\/tmp\/ferry-live-pi-[A-Za-z0-9]+$/.test(root) && workspace === join(root,'project') && agentDir === join(root,'agent'));
@@ -48,11 +54,12 @@ export async function sessions({pkg, runtime, sentinel = false, answerUI = (_w, 
   const second = await native.createRegular(workspace);
   const wrappers = [first,second], logs = new Map(), calls = [], tools = new Map(), inners = new Map(), reads = [];
   function fakeInference(w, model, ctx, answer) {
-    const last = ctx.messages.at(-1), input = JSON.stringify(last.content);
+    // A Ferry turn's hidden context follows its input; answer the input itself.
+    const note = isFerryContext(ctx.messages.at(-1)), last = lastInput(ctx.messages), input = JSON.stringify(last.content);
     // 1.6 records section/tool patches as historical system messages. Use the
     // pinned AI library's own fold over the exact provider input to tell what
     // is CURRENT, not whether a prior shared turn used the guideline.
-    calls.push({w,input,messages:JSON.stringify(ctx.messages),tools:ai.getCurrentTools(ctx.messages).map(t=>t.name),system:ai.getCurrentSystemPrompt(ctx.messages)});
+    calls.push({w,input,context:note,messages:JSON.stringify(ctx.messages),tools:ai.getCurrentTools(ctx.messages).map(t=>t.name),system:ai.getCurrentSystemPrompt(ctx.messages)});
     const toolCall = last.role === 'user' && input.includes(remote);
     const text = answer ?? (last.role === 'toolResult' ? final+'\n<!-- ferry_button [[{Details|'+follow+'}]] -->' : input.includes(follow) ? detail : 'Local turn complete.');
     const stream = ai.createAssistantMessageEventStream();
@@ -101,7 +108,13 @@ export function checkedToolFollowup({calls, reads, second}, count) {
   const remoteCalls = calls.slice(count); assert.equal(remoteCalls.length,3,'one read, one answer, one follow-up');
   for (const call of remoteCalls) {
     assert.equal(call.w,second); assert.ok(call.messages.includes(secondOnly) && !call.messages.includes(firstOnly));
-    assert.ok(call.system.includes(marker)); assert.ok(call.system.includes('shared Ferry Agent timeline'), 'only the marked turn gets delivery guidance'); assert.ok(call.tools.includes('read'));
+    assert.ok(call.system.includes(marker)); assert.ok(call.tools.includes('read'));
+    assert.ok(!call.system.includes('shared Ferry Agent timeline'), 'Ferry guidance never patches the system prompt');
   }
+  // Only the marked turn gets delivery guidance, as the hidden context after its input.
+  assert.ok(remoteCalls[0].context && remoteCalls[0].messages.includes(ferryNote)); assert.ok(!remoteCalls[1].context);
+  assert.ok(remoteCalls[2].context);
+  // Prompt-cache stability: every request of this Ferry turn and its follow-up renders the same head.
+  assert.equal(new Set(remoteCalls.map(call => JSON.stringify([call.system, call.tools]))).size, 1, 'same system prompt and tool list');
   assert.ok(remoteCalls[1].input.includes(proof)); assert.ok(remoteCalls[2].messages.includes(final) && remoteCalls[2].input.includes(follow));
 }

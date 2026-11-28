@@ -43,7 +43,7 @@ function fixture() {
     } };
     registerFerryExtension({ registerTool(t) { tools.set(t.name,t); }, registerCommand(k,v) { commands.set(k,v); }, on(k,v) { events.set(k,v); } }, ports, host);
     const call = async (cmd, args='') => { await commands.get(cmd).handler(args,ctx); return notices.at(-1); };
-    return { commands, tools, ctx, notices, checks, statuses, w, run, call, event: k => events.get(k)({},ctx) };
+    return { commands, tools, ctx, notices, checks, statuses, w, run, call, event: k => events.get(k)({},ctx), hook: (k,e) => events.get(k)(e,ctx) };
   }
   return { add, wrappers, log, ports, get pi() { return pi; }, get signal() { return signal; }, get claims() { return claims; } };
 }
@@ -61,6 +61,35 @@ test('Ferry registers its own commands and one guarded artifact tool; cancellati
   await p.call('ferry-connect'); assert.equal(p.checks.length,1); assert.match(p.checks[0],/Unencrypted private network/); assert.match(p.checks[0],/tools and permissions/);
   f.wrappers.clear(); assert.match(await p.call('ferry-connect'),/regular session/);
   p.ctx.hasUI = false; await p.call('ferry-connect'); assert.deepEqual(f.log, []);
+});
+
+test('every run, Ferry or ordinary, leaves prompt options untouched; ferry_attach is declared iff published in a connected media activation', async () => {
+  const f = fixture(), a = f.add('first-fixture'), b = f.add('second-fixture');
+  f.ports.network = async () => ({ ferryOrigin: String, liveBridgeTransport: () => ({
+    claim: async () => ({ generation: gen, job: null, queue_count: 0, media_version: 1 }), result: assert.fail }) });
+  f.ports.worker = async ({ transport, signal }) => {
+    await transport.claim({ busy: false }, signal, true);
+    if (!signal.aborted) await new Promise(r => signal.addEventListener('abort', r, { once: true }));
+  };
+  const freeze = o => { for (const v of Object.values(o)) if (v && typeof v === 'object') freeze(v); return Object.freeze(o); };
+  const options = () => freeze({ selectedTools: ['read','ferry_attach'], promptGuidelines: [], toolGuidelines: {}, sections: {}, toolSnippets: {} });
+  const ordinary = { messageType: 'user', prompt: 'local' };
+  const lookalike = { messageType: 'custom', message: { customType: 'ferry.input', display: true, details: { nonce: 'not-armed' }, content: 'hi' } };
+  const declared = async (p, event = ordinary) => {
+    assert.equal(await p.hook('before_agent_start', { ...event, systemPromptOptions: options() }), undefined); // no message, no mutation
+    return p.tools.get('ferry_attach').prepareLoadout() === undefined;
+  };
+  assert.equal(await declared(a), false);
+  await a.call('ferry-connect'); assert.equal(await declared(a), true); assert.equal(await declared(a, lookalike), true);
+  assert.equal(await declared(b), false); await b.call('ferry-share'); assert.equal(await declared(b), true);
+  // Declaration is not execution authority: there is no per-turn grant here.
+  await assert.rejects(a.tools.get('ferry_attach').execute('call', { paths: ['/fixture/out/file'] }), /Ferry attachment refused/);
+  await a.call('ferry-disconnect'); assert.equal(await declared(a), false); assert.equal(await declared(b), false);
+  // A text-only (legacy) activation never declares the file tool.
+  f.ports.network = async () => ({ ferryOrigin: String, liveBridgeTransport: () => ({
+    claim: async () => ({ generation: gen, job: null, queue_count: 0 }), result: assert.fail }) });
+  await a.call('ferry-connect'); assert.match(await a.call('ferry-status'), /shared and selected/); assert.equal(await declared(a), false);
+  await a.call('ferry-disconnect');
 });
 
 test('Web compatibility failure explains that no credential was used and never starts registration', async () => {

@@ -7,6 +7,11 @@ import { registerMediaTool } from './media-tool.mjs';
 const service = Symbol.for('pi-ferry/live-pi-web/v1'); // Not the Telegram gateway or a session registry.
 const warning = 'People allowed to send to this shared Ferry Agent can ask this Pi to use its tools and permissions. Answers and returned files can reveal its existing context. With media support, submitted files may reach the configured model and remain in Pi history. Ferry can create new Pi sessions in this workspace. The model, files, extensions and approvals are those of this Pi. Share only with people you trust to operate it. Telegram is not disconnected.';
 const defaultOrigin = 'http://127.0.0.1:42817';
+// Hidden turn context (a `ferry.context` custom message after the input). It stays in
+// the transcript, so it names the Ferry message it belongs to rather than "this turn".
+const routingNote = '[Ferry turn context] The message above came from the shared Ferry Agent timeline. Reply to it with your final answer here; the Ferry connector delivers it. Do not use Telegram or another transport to deliver a Ferry reply. For optional literal follow-ups, end your answer with a footer such as <!-- ferry_button [[{Details|Give more detail}]] -->. These notes apply only to that Ferry message.';
+const voiceNote = 'A local speech provider is enabled for this Ferry prompt. To request audio of your visible final text, append <!-- ferry_voice --> on its own final line. Never claim audio was delivered, execute a voice command or contact another service.';
+const outputNote = 'For files requested in THIS reply, write direct children of the private directory below, then call ferry_attach({paths:[absolute paths in order]}). A filename or text marker does not send bytes.\n[ferry_output_directory]\n';
 const info = (ctx, text, level = 'info') => ctx.ui.notify(text, level);
 const defaultPorts = {
   async web() { return (await import('./live-pi-web.mjs')).pinnedLivePiWeb(); },
@@ -25,8 +30,8 @@ function exact(web, ctx) {
 }
 
 export function registerFerryExtension(pi, ports = defaultPorts, host = globalThis) {
-  let generation = {}, published, offeredOutput;
-  registerMediaTool(pi, () => offeredOutput);
+  let generation = {}, published, offeredOutput, declared = false;
+  registerMediaTool(pi, () => offeredOutput, () => declared);
   const connected = a => a?.status === 'connected' && !a.controller.signal.aborted;
   const shared = state => state === 'shared' || state === 'selected';
   const matches = (a, ctx) => (a.owner === generation && a.ownerManager === ctx.sessionManager) ||
@@ -79,7 +84,7 @@ export function registerFerryExtension(pi, ports = defaultPorts, host = globalTh
         const value = await transport.claim(body, signal, offer);
         if (first) {
           if (!same() || value?.job !== null || (value.media_version !== undefined && (!offer || value.media_version !== 1)) || !/^[0-9a-f]{32}$/.test(value?.generation) || !Number.isSafeInteger(value.queue_count) || value.queue_count < 0) throw Error('Unconfirmed registration.');
-          first = false; a.status = 'connected'; ready.resolve();
+          first = false; a.media = value.media_version === 1; a.status = 'connected'; ready.resolve();
         }
         return value;
       };
@@ -166,23 +171,31 @@ export function registerFerryExtension(pi, ports = defaultPorts, host = globalTh
   });
   pi.on('before_agent_start', async (event, ctx) => {
     offeredOutput = undefined;
-    if (event.messageType !== 'custom' || event.message?.customType !== 'ferry.input') return;
-    const a = host[service]; if (a?.status !== 'connected') return;
-    const { isLivePiInput, liveOutputGrant, liveVoiceEnabled } = await import('./live-pi-turn.mjs');
-    const w = exact(a.web, ctx);
-    if (!w || host[service] !== a || a.controller.signal.aborted || a.pi.publication(w) !== 'selected' || !isLivePiInput(w.inner, event.message)) return;
-    if (liveVoiceEnabled(w.inner,event.message)) event.systemPromptOptions.promptGuidelines.push('A local speech provider is enabled for this Ferry prompt. To request audio of your visible final text, append <!-- ferry_voice --> on its own final line. Never claim audio was delivered, execute a voice command or contact another service.');
+    // Never edit event.systemPromptOptions here. Prompt sections and the declared
+    // tool list must be the same for Ferry and ordinary turns of a session, or the
+    // provider's prefix cache is invalidated near the start of every request.
+    const a = host[service];
+    let w;
+    try { w = connected(a) ? exact(a.web, ctx) : undefined; declared = !!w && a.media === true && shared(a.pi.publication(w)); }
+    catch { w = undefined; declared = false; }
+    if (!w || event.messageType !== 'custom' || event.message?.customType !== 'ferry.input') return;
+    const { isLivePiInput, liveOutputGrant, liveVoiceEnabled, recordLiveContext } = await import('./live-pi-turn.mjs');
+    if (host[service] !== a || !connected(a) || exact(a.web, ctx) !== w || a.pi.publication(w) !== 'selected' || !isLivePiInput(w.inner, event.message)) return;
+    const notes = [routingNote];
+    if (liveVoiceEnabled(w.inner,event.message)) notes.push(voiceNote);
     const output = liveOutputGrant(w.inner,event.message);
-    if (output?.available() && event.systemPromptOptions.selectedTools.includes('ferry_attach')) {
-      offeredOutput = output;
-      event.systemPromptOptions.promptGuidelines.push('For files requested in THIS reply, write direct children of the private directory below, then call ferry_attach({paths:[absolute paths in order]}). A filename or text marker does not send bytes.\n[ferry_output_directory]\n'+JSON.stringify(output.dir));
-    }
-    event.systemPromptOptions.promptGuidelines.push('This input came from the shared Ferry Agent timeline. Reply with your final answer here; the Ferry connector delivers it. Do not use Telegram or another transport to deliver a Ferry reply. For optional literal follow-ups, end your answer with a footer such as <!-- ferry_button [[{Details|Give more detail}]] -->.');
+    const offer = declared && output?.available() === true && event.systemPromptOptions.selectedTools.includes('ferry_attach');
+    if (offer) notes.push(outputNote + JSON.stringify(output.dir));
+    const content = notes.join('\n\n');
+    // The turn observer accepts exactly this text, once, right after its own input.
+    if (!recordLiveContext(w.inner, event.message, content)) return;
+    if (offer) offeredOutput = output;
+    return { message: { customType: 'ferry.context', content, display: false, details: { nonce: event.message.details.nonce } } };
   });
   pi.on('agent_end', () => { offeredOutput = undefined; });
   const invalidate = (_event, ctx) => {
     const ending = generation, a = host[service];
-    generation = {}; offeredOutput = undefined;
+    generation = {}; offeredOutput = undefined; declared = false;
     // The setup owner fences startup. Once online it manages a process receiver:
     // its explicit disconnect still works, but after withdrawal its lifecycle
     // no longer owns anyone else's grant, worker or selected keepalive.

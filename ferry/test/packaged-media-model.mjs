@@ -4,6 +4,7 @@ import { dirname, join } from 'node:path';
 import { createHash } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
 import { voiceModelAnswer } from './packaged-media-voice.mjs';
+import { lastInput } from './live-pi-web-session-fixture.mjs';
 
 export async function mediaModel({pkg,w}) {
   const ai=await import(pathToFileURL(join(dirname(dirname(pkg)),'@earendil-works/pi-ai/dist/index.js')));
@@ -11,7 +12,9 @@ export async function mediaModel({pkg,w}) {
   const events=[]; const off=w.onEvent(e=>{if (e.type==='tool_execution_end') events.push([e.toolName,!!e.isError]);});
   const previous=w.inner.agent.streamFunction;
   w.inner.agent.streamFunction=(model,ctx)=>{
-    const last=ctx.messages.at(-1), content=last.content, text=typeof content==='string'?content:content.filter(x=>x.type==='text').map(x=>x.text).join('\n');
+    const words=c=>typeof c==='string'?c:c.filter(x=>x.type==='text').map(x=>x.text).join('\n');
+    // A Ferry prompt's hidden turn context (routing, output directory) follows its input.
+    const last=lastInput(ctx.messages), note=last===ctx.messages.at(-1)?'':words(ctx.messages.at(-1).content), content=last.content, text=words(content);
     let block;
     const say=s=>({type:'text',text:s}), tool=(name,args)=>({type:'toolCall',id:'media-'+next,name,arguments:args});
     if (last.role==='user') {
@@ -22,7 +25,7 @@ export async function mediaModel({pkg,w}) {
         assert.equal(content.filter(b=>b.type==='image'&&b.mimeType==='image/png').length,1,'actual native image block required');
         const png=Buffer.from(content.find(b=>b.type==='image').data,'base64'); assert.equal(png.subarray(0,8).toString('hex'),'89504e470d0a1a0a');
         imageDigest=createHash('sha256').update(png).digest('hex'); pdfPath=files[2].path;
-        const sys=ai.getCurrentSystemPrompt(ctx.messages);const dir=(sys+'\n'+text).match(/\/[^\s"'`<>\[\]]*\/pi-ferry-turn-[\w-]+\/out\b/);
+        assert.doesNotMatch(ai.getCurrentSystemPrompt(ctx.messages),/ferry_output_directory/);const dir=note.match(/\/[^\s"'`<>\[\]]*\/pi-ferry-turn-[\w-]+\/out\b/);
         assert.ok(dir,'the model must be told where an outgoing artifact can be written');output=join(dir[0],'returned.txt');
         assert.ok(ai.getCurrentTools(ctx.messages).some(t=>t.name==='ferry_attach'));
         block=tool('read',{path:files[0].path}); next='read';

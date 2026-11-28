@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
 import { readFileSync } from 'node:fs';
-import { until, web } from './live-pi-web-session-fixture.mjs';
+import { lastInput, until, web } from './live-pi-web-session-fixture.mjs';
 
 export const names = {primary:'Shared original', other:'Shared comparison', private:'Never shared canary'};
 export const outside = 'Local-only held Web writer.';
@@ -85,7 +85,7 @@ export async function controlsPeer(h) {
       assert.equal(first.inner.model.provider,'fixture-cloud');
       await status(first,/shared but not selected/); await status(second,/shared and selected/);
       second.inner.agent.streamFunction = async (m,c)=>{
-        const input = JSON.stringify(c.messages.at(-1).content);
+        const input = JSON.stringify(lastInput(c.messages).content);
         assert.equal(m.provider,'llama.cpp'); assert.equal(m.id,'stock-web-test');
         if (input.includes(outside)) {
           assert.ok(!entered); entered = true; await gate.promise;
@@ -105,7 +105,8 @@ export async function controlsPeer(h) {
     },
     check(messages) {
       assert.equal(runs,1); assert.equal(calls.length,before+3);
-      assert.ok(calls.at(-1).system.includes('shared Ferry Agent timeline') && !calls.at(-2).system.includes('shared Ferry Agent timeline'));
+      // Routing travels in the Ferry turn's hidden context, never in the system prompt.
+      assert.ok(calls.at(-1).context && !calls.at(-2).context && calls.slice(-2).every(c=>!c.system.includes('shared Ferry Agent timeline')));
       // Stock Web uses time-ordered UUIDs: the first 8 characters are commonly
       // IDENTICAL for every fixture session. Check the shortest unique directory prefix.
       let n=8; while ([first,second].some(w=>w.sessionId.startsWith(privateWeb.sessionId.slice(0,n)))) n++;

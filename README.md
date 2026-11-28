@@ -10,10 +10,10 @@ Use Ferry’s shared **Agent** timeline to work in the **same session you have o
 
 On POSIX with Node ≥22.19.0, use the account and agent directory of the **Pi Web server**, not a separate TUI profile (set `PI_CODING_AGENT_DIR` if nondefault). Choose **one** install method. Check `pi list` and the profile’s extensions first; if Ferry is already installed, don’t add a second copy. Leave Telegram as it is.
 
-**Local Pi package:** obtain the trusted, generated `pi-ferry-1.1.2` package directory or [build it from a prepared checkout](docs/ferry-pi-install.md). If transferring a `.tgz`, verify and extract it first. Keep the folder at a permanent path outside `extensions/`, then register **that directory**, not the archive or repository root:
+**Local Pi package:** obtain the trusted, generated `pi-ferry-1.1.3` package directory or [build it from a prepared checkout](docs/ferry-pi-install.md). If transferring a `.tgz`, verify and extract it first. Keep the folder at a permanent path outside `extensions/`, then register **that directory**, not the archive or repository root:
 
 ```sh
-PKG="$HOME/.local/share/pi-packages/pi-ferry-1.1.2"  # replace with the actual package directory
+PKG="$HOME/.local/share/pi-packages/pi-ferry-1.1.3"  # replace with the actual package directory
 pi install "$PKG"
 pi list
 ```
