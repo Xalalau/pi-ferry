@@ -62,7 +62,12 @@ export function finalReply(message) {
   if (!source.isWellFormed() || credentialLike(source) || /<\/?(?:think|thinking|reasoning)\b/i.test(source)) return failure('Local answer withheld: invalid text, credential-like data or unseparated reasoning.');
   if (Buffer.byteLength(source) > maxTextBytes) return failure('Local model answer exceeded the 64 KiB limit.');
   const actions = new Map();
-  const plan = planTelegramButtonReply(source, { rendering: 'html', registerAction(action) {
+  // Ferry's own footer spelling; the fork's existing parser still owns the grammar.
+  // Normalize only an actual trailing action comment, never ordinary words in prose.
+  const at = source.lastIndexOf('<!--'), footer = at < 0 ? '' : source.slice(at).trimEnd();
+  const nativeFooter = footer.endsWith('-->') && footer.indexOf('-->') === footer.length - 3
+    ? source.slice(0, at) + source.slice(at).replace(/^(<!--\s*)ferry_button(?=\s+\[\[)/, '$1telegram_button') : source;
+  const plan = planTelegramButtonReply(nativeFooter, { rendering: 'html', registerAction(action) {
     const key = String(actions.size);
     // Exclude selections, app bindings, approvals, disabled cells and SDK controls.
     actions.set(key, action.promptKind || action.selection || action.binding || action.completionGroup || action.disabled

@@ -1,0 +1,128 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
+import { existsSync } from 'node:fs';
+import { mkdir, mkdtemp, rm } from 'node:fs/promises';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
+import { runLivePiTurn } from '../live-pi-turn.mjs';
+
+// Only run the SDK in a child with a fresh HOME, cwd, agent dir, no inherited
+// credentials and a closed in-process model. Repo dependencies are SDK 1.0,
+// NOT the 1.6 SDK embedded in the pinned normal Web factory.
+const pkg = process.env.FERRY_TEST_WEB_PACKAGE ?? '/opt/pi-web/node_modules/@agegr/pi-web';
+test('pinned Web SDK 1.6: literal input, real tool loop, steer, nextTurn and stop', {
+  skip: !process.env.FERRY_TEST_WEB_PACKAGE && !existsSync(pkg) && 'set FERRY_TEST_WEB_PACKAGE for SDK 1.6',
+}, async t => {
+  const root = await mkdtemp('/tmp/ferry-live-turn-'), cwd = join(root, 'work'), agentDir = join(root, 'agent');
+  t.after(() => rm(root, { recursive: true, force: true }));
+  await mkdir(cwd); await mkdir(agentDir);
+  await promisify(execFile)(process.execPath, [fileURLToPath(new URL('live-pi-turn-fixture.mjs', import.meta.url)), pkg], {
+    timeout: 15000, cwd, env: { HOME: root, TMPDIR: root, PATH: '', PI_CODING_AGENT_DIR: agentDir,
+      PI_OFFLINE: '1', PI_TELEMETRY: '0', OTEL_SDK_DISABLED: 'true', AWS_EC2_METADATA_DISABLED: 'true' },
+  });
+});
+
+const answer = (text = 'visible', stopReason = 'stop') => ({ role: 'assistant', stopReason, content: [{ type: 'text', text }] });
+const rejected = reply => { assert.equal(reply.error, true); assert.notEqual(reply.interrupted, true); assert.doesNotMatch(reply.text, /private|visible/); };
+function fixture() {
+  let listener, sent, owner, current = true, queued = false, historyRead = false, dispatchCount = 0, aborts = 0;
+  const dispatch = Promise.withResolvers(), stop = new AbortController(), entries = new Map(), observed = [];
+  const run = { promptRunning: false, pendingPrompts: 0, mutatingCommands: 0, replacement: null, waitingForMcp: false,
+    queuedMessages: 0, runningTools: 0, bashRunning: false, compacting: false, retrying: false };
+  const agent = { get signal() { return owner?.signal; }, abort() { aborts++; owner.abort(); }, hasQueuedMessages: () => queued };
+  const sm = { getLeafId: () => entries.size || 'base', getLeafEntry: () => entries.get(entries.size), getEntry(id) {
+    if (id === 'base') historyRead = true; return entries.get(id);
+  } };
+  const inner = { agent, sessionManager: sm, sessionId: 'shared', model: { id: 'fixture', provider: 'fixture' }, thinkingLevel: 'off',
+    pendingMessageCount: 0, hasPendingBashMessages: false, isIdle: true,
+    get messages() { historyRead = true; throw Error('No transcript reads'); },
+    subscribe(fn) { listener = fn; return () => { listener = undefined; }; },
+    sendCustomMessage(input, opts) {
+      assert.ok(listener); assert.deepEqual(opts, { triggerTurn: true }); dispatchCount++;
+      sent = { ...input, role: 'custom' }; inner.isIdle = false; return dispatch.promise;
+    } };
+  const w = { inner, sessionId: inner.sessionId, isChatOnly: () => false, hasSuppressedCompletionNotifications: () => false,
+    isAlive: () => true, isRunning: () => !inner.isIdle, getDebugSnapshot: () => ({ run }) };
+  function emit(type, fields) { listener?.({ type, ...fields }); }
+  function append(entry) { const e = { ...entry, parentId: sm.getLeafId(), id: entries.size + 1 }; entries.set(e.id, e); return e; }
+  function message(message) {
+    emit('message_start', { message }); emit('message_end', { message }); observed.push(message);
+    append(message.role === 'custom' ? { type: 'custom_message', ...message } : { type: 'message', message });
+  }
+  function start() { owner = new AbortController(); emit('agent_start'); emit('turn_start'); }
+  function source() { message(sent); }
+  function end(m = answer(), messages = observed, willRetry = false) {
+    message(m); emit('turn_end', { message: m, toolResults: [] }); emit('agent_end', { messages, willRetry });
+    owner = undefined; inner.isIdle = true; emit('agent_settled', { aborted: false }); dispatch.resolve();
+  }
+  return { w, inner, run, stop, send: (text = '/literal') => runLivePiTurn(w, text, stop.signal, () => current), dispatch, emit,
+    append, message, start, source, end, get sent() { return sent; }, get signal() { return agent.signal; },
+    stale: () => { current = false; }, replaceSignal: () => { owner = new AbortController(); }, queue: () => { queued = true; },
+    assertDone(count = 1, cancelled = 0) { assert.equal(dispatchCount, count); assert.equal(aborts, cancelled);
+      assert.equal(historyRead, false); assert.equal(listener, undefined); } };
+}
+
+test('accepts only fresh live input; loadout patch and context-inert metadata are not prompts', async () => {
+  const nonces = new Set();
+  for (let i = 0; i < 2; i++) {
+    const f = fixture(), result = f.send();
+    assert.equal(f.sent.content, '/literal'); assert.equal(f.sent.display, true); assert.equal(f.sent.customType, 'ferry.input');
+    assert.equal(typeof f.sent.details.nonce, 'string'); nonces.add(f.sent.details.nonce);
+    if (i) { f.append({ type: 'model_change', provider: 'fixture', modelId: 'fixture' }); f.append({ type: 'thinking_level_change', thinkingLevel: 'off' }); }
+    f.start(); f.message({ role: 'system', content: '', sections: { tools: 'declarations' } }); f.source();
+    f.append({ type: 'session_info' }); f.emit('session_info_changed', { name: 'private name' });
+    for (const type of ['custom', 'usage']) f.emit('entry_appended', { entry: f.append({ type }) });
+    f.end(answer('visible<!--private-->'));
+    assert.deepEqual(await result, { text: 'visible' }); f.assertDone();
+  }
+  assert.equal(nonces.size, 2);
+});
+
+test('refuses stale, malformed, pre-stopped, busy or queued admission without dispatch', async () => {
+  for (const setup of [f => f.stale(), f => f.stop.abort(), f => f.queue(), f => { f.inner.isIdle = false; },
+    f => { f.run.promptRunning = true; }, f => { f.run.replacement = {}; }, f => { f.run.runningTools = 1; },
+    f => { f.run.mutatingCommands = 1; }, f => { f.w.isChatOnly = () => true; }]) {
+    const f = fixture(); setup(f); rejected(await f.send()); f.assertDone(0);
+  }
+  for (const text of ['', '\udfff', 'é'.repeat(32769), 'ferry_int_' + 'x'.repeat(43)]) {
+    const f = fixture(); rejected(await f.send(text)); f.assertDone(0);
+  }
+});
+
+test('foreign source/queue/retry/recovery/events cannot lend an answer or abort authority', async () => {
+  for (const inject of [f => f.message({ role: 'user', content: '/literal' }), f => f.message({ ...f.sent, details: { nonce: 'other' } }),
+    f => f.source(), f => f.emit('agent_start'), f => f.emit('queue_update', { steering: ['private'], followUp: [] }),
+    f => f.emit('auto_retry_start'), f => f.emit('compaction_start'), f => f.emit('entry_appended', { entry: { type: 'context_edit' } }),
+    f => f.message({ role: 'toolResult', toolCallId: 'foreign', toolName: 'other' }), f => f.replaceSignal(),
+    f => f.append({ type: 'custom_message', content: 'private' }), f => { f.inner.model = {}; }, f => { f.run.promptRunning = true; }]) {
+    const f = fixture(), result = f.send(); f.start(); f.source(); inject(f); f.end(answer('private')); rejected(await result); f.assertDone();
+  }
+  for (const wrong of [f => ({ role: 'user', content: f.sent.content }), f => ({ ...f.sent, details: { nonce: 'old' } }),
+    f => ({ ...f.sent, customType: 'other' }), f => ({ ...f.sent, display: false })]) {
+    const f = fixture(), result = f.send(); f.start(); f.message(wrong(f)); f.end(answer('private')); rejected(await result); f.assertDone();
+  }
+  for (const finish of [f => f.end(answer('private'), [answer('visible')]), f => f.end(answer('private'), undefined, true),
+    f => f.end(answer('private', 'length')), f => { f.end(); f.stale(); }, f => { f.end(); f.w.inner = {}; },
+    f => f.dispatch.resolve()]) {
+    const f = fixture(), result = f.send(); f.start(); f.source(); finish(f); rejected(await result); f.assertDone();
+  }
+});
+
+test('stop detaches promptly in startup, queue drain and replacement gaps, even if SDK never settles', { timeout: 3000 }, async () => {
+  for (const setup of [() => {}, f => f.start(), f => { f.start(); f.source(); }, ...[
+    f => f.stale(), f => f.replaceSignal(), f => { f.w.inner = {}; }, f => f.queue(),
+    f => { f.emit('message_end', { message: answer() }); f.message({ role: 'user', content: 'private' }); },
+  ].map(change => f => { f.start(); f.source(); f.emit('message_start', { message: answer() }); change(f); })]) {
+    const f = fixture(), result = f.send(); setup(f); f.stop.abort(); rejected(await result); f.assertDone();
+    f.dispatch.reject(Error('private late failure'));
+  }
+});
+
+test('stop on matched active signal but uncooperative Pi: bounded, no success claim or retry', { timeout: 3000 }, async () => {
+  const f = fixture(), result = f.send(); f.start(); f.source(); f.emit('message_start', { message: answer() });
+  const original = f.signal; f.stop.abort(); assert.equal(original.aborted, true);
+  f.replaceSignal(); rejected(await result); assert.equal(f.signal.aborted, false); f.assertDone(1, 1);
+  f.dispatch.reject(Error('private late failure'));
+});

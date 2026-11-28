@@ -104,7 +104,15 @@ export function createControls(pi, { now = () => performance.now() } = {}) {
     const project = op => data => fixed.get(data) ?? op?.(data);
     const render = (payload, cb) => nativeView(payload.text, payload.replyMarkup, project(cb));
     const levels = () => pi.thinkingLevels?.() ?? [];
-    const model = id => { if (!modelId(id)) cannot(); return { id, provider: 'ferry-local', reasoning: id === info().model && levels().some(x => x !== 'off') }; };
+    const model = id => {
+      if (!modelId(id)) cannot();
+      if (pi.modelDescriptor) {
+        const m = pi.modelDescriptor(id);
+        if (!m || m.id !== id || !modelId(m.provider)) cannot();
+        return { id, provider: m.provider, reasoning: m.reasoning === true };
+      }
+      return { id, provider: 'ferry-local', reasoning: id === info().model && levels().some(x => x !== 'off') };
+    };
     const activeModel = () => info().model ? model(info().model) : undefined;
     function status() {
       if (pi.state() === 'detached') return { text: detached, inline_keyboard: [[{ text: 'Sessions', command: '/sessions' }], [{ text: 'New session', command: '/new' }]] };
@@ -268,8 +276,11 @@ export function createControls(pi, { now = () => performance.now() } = {}) {
       const bind = fn => async () => { result = await fn(); };
       await executeTelegramCommandAction(buildTelegramCommandAction(name), message, {}, {
         handleHelp: bind(status), handleStatus: bind(status), handleQueue: bind(() => queue(args)), handleSettings: bind(() => settings()),
-        handleNew: bind(() => confirm('new')), handleCompact: bind(() => confirm('compact')),
-        handleModel: bind(async () => { if (args) { attached(); guard(); if (!modelId(args) || !pi.listModels().includes(args)) return failure('Not a configured local model.'); if (info().model !== args) await pi.setModel(args); check(); } return models(); }),
+        handleNew: bind(() => confirm('new')), handleCompact: bind(() => {
+          if (pi.compactLocalNotice) { attached(); return { text: pi.compactLocalNotice }; }
+          return confirm('compact');
+        }),
+        handleModel: bind(async () => { if (args) { attached(); guard(); if (!modelId(args) || !pi.listModels().includes(args)) return failure('Model not available to this session.'); if (info().model !== args) await pi.setModel(args); check(); } return models(); }),
         handleThinking: bind(async () => { if (args) { attached(); guard(); if (!levels().includes(args)) return failure('Unsupported thinking level.'); if (info().thinking !== args) await pi.setThinking(args); check(); } return thinking(); }),
         handleName: bind(async () => { attached(); if (!cleanName(args) || !args) return failure('Usage: /name <name> (up to 80 UTF-8 bytes).'); guard(); if (info().name !== args) await pi.rename(args); check(); return { text: `Session name: ${args}` }; }),
         handleAbort: bind(() => interruptCommand(false)), handleStop: bind(() => interruptCommand(true)),

@@ -13,7 +13,7 @@ function validJob(job) {
     job.text.isWellFormed() && Buffer.byteLength(job.text) <= maxTextBytes && !credentialLike(job.text);
 }
 
-export async function runWorker({ transport, pi, signal, interval = 500 }) {
+export async function runWorker({ transport, pi, signal, interval = 500, respectSessionBusy = false }) {
   const client_id = hexId(), stopped = new AbortController();
   const live = AbortSignal.any([signal, stopped.signal]);
   const seen = new Set(), controls = createControls(pi);
@@ -26,7 +26,8 @@ export async function runWorker({ transport, pi, signal, interval = 500 }) {
   };
   try {
     while (!live.aborted) {
-      const busy = !!(active || control);
+      // A published Pi also has local/Web/Telegram writers. Do not claim their next turn as ours.
+      const busy = !!(active || control) || (respectSessionBusy && pi.state() === 'busy');
       const claim = await transport.claim({ client_id, busy, controls_version: 2 }, live);
       live.throwIfAborted();
       if (!opaque(claim?.generation) || (generation && claim.generation !== generation) || !Number.isSafeInteger(claim.queue_count) || claim.queue_count < 0) throw new Error('Invalid or changed binding.');
@@ -72,7 +73,7 @@ export async function runWorker({ transport, pi, signal, interval = 500 }) {
               let result;
               const input = controls.turnText(prompt);
               try { result = Buffer.byteLength(input) <= maxTextBytes ? await pi.run(input, AbortSignal.any([live, turn.cancel.signal])) : failure('Turn exceeds the input limit.'); }
-              catch { result = failure('Local model unavailable; turn was not retried.'); }
+              catch { result = failure(respectSessionBusy ? 'Pi turn outcome not confirmed. Check Pi before sending again; nothing was retried.' : 'Local model unavailable; turn was not retried.'); }
               turn.running = false;
               turn.interrupted = turn.cancel.signal.aborted && result.interrupted === true;
               if (active === turn && !live.aborted) await publish(fence, turn.origin === controls.currentId() ? controls.finalMenu(result, turn.origin) : failure('Session changed; answer withheld.'));

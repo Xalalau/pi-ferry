@@ -7,7 +7,7 @@ import { SESSION_ID } from '../host/core.mjs';
 import { bridgeTransport, localOrigin, modelOptions, readBridgeToken } from './local.mjs';
 
 const incompatible = () => { throw Error('Stock Pi Web has no safe Ferry factory. Supply reviewed in-process openControlled source ports (see docs/ferry-web-host.md), or use standalone Ferry.'); };
-function loadRoutes(load, server) {
+export function loadArchiveRoutes(load, server) {
   const extras = {
     'app/api/sessions/ui-state/route.js': 'a3410090e20ebc05e7c238835961b2b7de335c45d9264944fdce84a5862931f0',
     'chunks/2069.js': 'ae5c0628c355c903e0df7f69f971ee55063c62afc8df49fa67ea6e8c32267a46',
@@ -28,7 +28,7 @@ export async function pinnedFerryWeb({ pkg, scope, openControlled }) {
   if (!workspace || realpathSync(workspace) !== workspace || !agentDir || realpathSync(agentDir) !== agentDir ||
       process.env.PI_CODING_AGENT_DIR !== agentDir || !sessionDir || resolve(sessionDir) !== sessionDir ||
       dirname(sessionDir) !== join(agentDir, 'sessions')) throw Error('Explicit canonical Web scope required.');
-  const { sdk, ports, index, webpack } = await loadPiWeb({ pkg, loadRoutes });
+  const { sdk, ports, index, webpack } = await loadPiWeb({ pkg, loadRoutes: loadArchiveRoutes });
   const ui = await webpack(10879), schema = await webpack(12069);
   if (ports.openSession === openControlled || sdk.getAgentDir() !== agentDir || ![index.eP, index.O8, ui.$q, ui.ej, schema.KI].every(f => typeof f === 'function')) incompatible();
   // Never call dQ/Bp or os on a cache miss (it falls back to dQ). Authorize

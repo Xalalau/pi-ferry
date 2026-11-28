@@ -40,7 +40,7 @@ function closedModels(options) {
 
 export function createWebSession({ web, scope, models: policy }) {
   const { sdk, ports, rows } = web;
-  if (typeof ports?.openControlled !== 'function' || ports.openControlled === ports.openSession) throw Error('Safe Web construction port required; see ferry/WEB-HOST-SEAM.md.');
+  if (typeof ports?.openControlled !== 'function' || ports.openControlled === ports.openSession) throw Error('Safe Web construction port required; see docs/ferry-web-host.md.');
   const { workspace, agentDir, sessionDir, publishedSessionIds = [], publishWorkspace = false, publishNew = false } = scope;
   if (![workspace, agentDir, sessionDir].every(p => typeof p === 'string' && isAbsolute(p)) ||
       !Array.isArray(publishedSessionIds) || !publishedSessionIds.every(safeId) || typeof publishWorkspace !== 'boolean' ||

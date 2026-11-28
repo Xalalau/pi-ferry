@@ -63,16 +63,21 @@ export async function localPost(origin, path, body, { signal, token, limit, acce
     headers: { 'Content-Type': 'application/json', Accept: accept, ...(token && { Authorization: `Bearer ${token}` }) } });
   try {
     const res = await new Promise((ok, fail) => { req.on('error', fail); req.once('response', ok); req.end(body); });
-    if (res.statusCode !== 200 && res.statusCode !== 201) throw new Error(`Local endpoint returned HTTP ${res.statusCode}.`);
-    if (res.headers['content-type']?.split(';')[0].trim() !== accept) throw new Error('Unexpected local response type.');
-    const chunks = [];
-    let size = 0;
-    for await (const chunk of res) {
-      if ((size += chunk.length) > limit) throw new Error('Local response exceeds limit.');
-      chunks.push(chunk);
-    }
-    return Buffer.concat(chunks);
+    return await boundedResponse(res, accept, limit);
   } finally { req.destroy(); }
+}
+
+// Shared response plumbing only: this helper cannot choose or open a destination.
+export async function boundedResponse(res, accept, limit) {
+  if (res.statusCode !== 200 && res.statusCode !== 201) throw new Error(`Local endpoint returned HTTP ${res.statusCode}.`);
+  if (res.headers['content-type']?.split(';')[0].trim() !== accept) throw new Error('Unexpected local response type.');
+  const chunks = [];
+  let size = 0;
+  for await (const chunk of res) {
+    if ((size += chunk.length) > limit) throw new Error('Local response exceeds limit.');
+    chunks.push(chunk);
+  }
+  return Buffer.concat(chunks);
 }
 
 export function bridgeTransport(origin, token) {

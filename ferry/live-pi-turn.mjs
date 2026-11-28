@@ -1,0 +1,200 @@
+// One input on a caller-authorized, already shared Web wrapper. No session ownership,
+// provider hooks, transcript replay, command dispatch, or transport here.
+import { randomUUID } from 'node:crypto';
+import { credentialLike } from './local.mjs';
+import { failure, finalReply, maxTextBytes } from './views.mjs';
+
+const withheld = () => failure('No confirmed shared Pi answer.');
+const unconfirmed = () => failure('Answer withheld; Pi interruption not confirmed.');
+function requireProof(value) { if (!value) throw Error('Unconfirmed turn.'); }
+
+// A Responses model can include commentary *and* final_answer text in the same
+// stopped assistant message. Never copy signatures, tool arguments or thinking.
+function visible(block) {
+  if (block.type !== 'text') return false;
+  if (!block.textSignature?.startsWith('{')) return true;
+  const { phase } = JSON.parse(block.textSignature);
+  return phase === undefined || phase === 'final_answer';
+}
+
+// The routing hint is for this activation's own input only, never for a lookalike
+// custom message written by a peer, or for a subsequent Telegram/local prompt.
+const starting = new WeakMap();
+export const isLivePiInput = (inner, message) => message?.customType === 'ferry.input' &&
+  typeof message.details?.nonce === 'string' && starting.get(inner) === message.details.nonce;
+
+export async function runLivePiTurn(wrapper, text, signal, isCurrent) {
+  let unsubscribe, onStop, timer, disarm;
+  try {
+    if (signal.aborted) return unconfirmed();
+    requireProof(typeof text === 'string' && text.trim() && text.isWellFormed() &&
+      Buffer.byteLength(text) <= maxTextBytes && !credentialLike(text) && isCurrent() === true);
+    const { inner, sessionId } = wrapper, { agent, sessionManager, model, thinkingLevel } = inner;
+    const current = () => isCurrent() === true && wrapper.isAlive() === true && wrapper.inner === inner &&
+      !!sessionId && wrapper.sessionId === sessionId && inner.sessionId === sessionId && inner.agent === agent &&
+      inner.sessionManager === sessionManager && inner.model === model && inner.thinkingLevel === thinkingLevel &&
+      wrapper.isChatOnly() === false && wrapper.hasSuppressedCompletionNotifications() === false;
+    function uncontested(idle = false) {
+      if (!current()) return false;
+      const { run } = wrapper.getDebugSnapshot();
+      // Our direct SDK dispatch does NOT increment Web's prompt/mutation counters.
+      // pendingPrompts alone misses the first competing Web prompt. Conversely,
+      // streaming/runningTools during our turn are normal; do not disable tools.
+      return run.promptRunning === false && run.pendingPrompts === 0 && run.mutatingCommands === 0 &&
+        run.replacement === null && run.waitingForMcp === false && run.queuedMessages === 0 &&
+        run.bashRunning === false && run.compacting === false && run.retrying === false && inner.hasPendingBashMessages === false &&
+        inner.pendingMessageCount === 0 && agent.hasQueuedMessages() === false &&
+        (!idle || (wrapper.isRunning() === false && inner.isIdle === true && run.runningTools === 0 && agent.signal === undefined));
+    }
+    requireProof(uncontested(true));
+    const base = sessionManager.getLeafId(), nonce = randomUUID();
+    const input = { customType: 'ferry.input', details: { nonce }, content: text, display: true };
+    const matches = m => m.customType === input.customType && m.details?.nonce === nonce && m.content === text && m.display === true;
+    const seen = [], metadata = new Set(), calls = new Map(), executing = new Set();
+    let runSignal, source, open, assistant, turnOpen = false, ended = false, settled = false, issuedAbort = false;
+    let invalid = false, wake;
+    const abandon = new Promise(resolve => { wake = resolve; });
+    function refuse() { invalid = true; wake(false); }
+
+    // Check only the entries actually observed on this dispatch, stopping at the
+    // admission leaf. In 1.6 custom message_end precedes persistence as a
+    // custom_message entry; ordinary finalized messages retain object identity.
+    function exactBranch() {
+      let id = sessionManager.getLeafId();
+      let i = seen.length;
+      for (let remaining = i + metadata.size; id !== base && remaining > 0; remaining--) {
+        const e = sessionManager.getEntry(id);
+        if (!e) return false;
+        if (!metadata.has(e)) {
+          if (!i) return false;
+          const m = seen[--i];
+          if (m === source ? e.type !== 'custom_message' || !matches(e) : e.type !== 'message' || e.message !== m) return false;
+        }
+        id = e.parentId;
+      }
+      return id === base && i === 0;
+    }
+
+    function observe(event) {
+      if (invalid) return;
+      try {
+        requireProof(uncontested());
+        // Per the SessionManager projection these entries carry no model input.
+        // Web progress/delivery metadata is not a second prompt; a custom_MESSAGE,
+        // context edit, compaction, changed settings, or unknown event is different.
+        if (event.type === 'session_info_changed' || event.type === 'entry_appended') {
+          const e = event.type === 'session_info_changed' ? sessionManager.getLeafEntry() : event.entry;
+          requireProof(['session_info', 'custom', 'label', 'usage'].includes(e.type));
+          metadata.add(e); return;
+        }
+        const m = event.message;
+        if (event.type === 'agent_start') {
+          requireProof(!runSignal && agent.signal instanceof AbortSignal && !agent.signal.aborted);
+          // _recordSelection may silently persist the PRE-EXISTING selection
+          // immediately before agent.prompt (model, then thinking). Don't mistake
+          // that for input, nor skip an arbitrary leaf change during preflight.
+          let id = sessionManager.getLeafId();
+          for (const type of ['thinking_level_change', 'model_change']) {
+            if (id === base) break;
+            const e = sessionManager.getEntry(id);
+            if (e?.type !== type) continue;
+            requireProof(type === 'thinking_level_change' ? e.thinkingLevel === thinkingLevel :
+              model && e.provider === model.provider && e.modelId === model.id);
+            metadata.add(e); id = e.parentId;
+          }
+          requireProof(exactBranch());
+          runSignal = agent.signal; // candidate only; not yet abort authority
+          return;
+        }
+        if (event.type === 'agent_settled') {
+          // We only ever abort the core signal. A session-wide abort came from elsewhere.
+          requireProof(ended && !settled && event.aborted === false);
+          settled = true;
+          return;
+        }
+        requireProof(runSignal && runSignal === agent.signal && !ended);
+        switch (event.type) {
+          case 'turn_start':
+            requireProof(!turnOpen && (!source || seen.at(-1)?.role === 'toolResult'));
+            turnOpen = true; assistant = undefined;
+            break;
+          case 'message_start':
+            requireProof(turnOpen && !open);
+            if (m.role === 'system') requireProof(!seen.length && m.content === ''); // SDK loadout patch before source
+            else if (m.role === 'custom') requireProof(!source && matches(m));
+            else if (m.role === 'assistant') requireProof(source && !assistant);
+            else requireProof(m.role === 'toolResult' && calls.has(m.toolCallId) && calls.get(m.toolCallId) === m.toolName);
+            open = m;
+            break;
+          case 'message_update':
+            requireProof(open?.role === 'assistant' && m.role === 'assistant');
+            break;
+          case 'message_end':
+            requireProof(open && (m.role === 'assistant' ? open.role === 'assistant' : m === open));
+            open = undefined; seen.push(m);
+            if (m.role === 'custom') { requireProof(matches(m)); source = m; }
+            if (m.role === 'toolResult') calls.delete(m.toolCallId);
+            if (m.role === 'assistant') {
+              assistant = m;
+              requireProof(['stop', 'toolUse'].includes(m.stopReason) || (issuedAbort && m.stopReason === 'aborted'));
+              if (m.stopReason !== 'aborted') for (const b of m.content) if (b.type === 'toolCall') {
+                requireProof(b.id && b.name && !calls.has(b.id)); calls.set(b.id, b.name);
+              }
+            }
+            break;
+          case 'tool_execution_start':
+            requireProof(event.parentToolCallId ? executing.has(event.parentToolCallId) :
+              calls.has(event.toolCallId) && calls.get(event.toolCallId) === event.toolName);
+            executing.add(event.toolCallId);
+            break;
+          case 'tool_execution_update': requireProof(executing.has(event.toolCallId)); break;
+          case 'tool_execution_end': requireProof(executing.delete(event.toolCallId)); break;
+          case 'turn_end':
+            requireProof(turnOpen && !open && assistant && m === assistant && !calls.size && !executing.size);
+            turnOpen = false;
+            break;
+          case 'agent_end':
+            requireProof(source && !turnOpen && event.willRetry === false && assistant && assistant === seen.at(-1) &&
+              event.messages.length === seen.length && seen.every((msg, i) => msg === event.messages[i]));
+            ended = true;
+            break;
+          default: refuse(); // queue changes, retry, compaction, boundary drafts, bash, unknown work
+        }
+      } catch { refuse(); } // This listener must never throw into Pi or hold its event loop.
+    }
+    onStop = () => {
+      try {
+        // No await between checking the captured signal and agent-core's synchronous
+        // abort. Never use AgentSession.abort(): it also aborts retry/compaction and
+        // joins other work. Don't abort during startup, queue-drain or settlement
+        // gaps: SDK may already have selected input not yet visible to subscribers.
+        requireProof(!invalid && source && !ended && (open?.role === 'assistant' || executing.size) &&
+          uncontested() && exactBranch() && runSignal === agent.signal && !runSignal.aborted);
+        issuedAbort = true;
+        agent.abort();
+        // A tool/extension needn't cooperate. A raised signal alone isn't proof
+        // of interruption; allow a short window for an actual aborted final.
+        timer = setTimeout(refuse, 500);
+      } catch { refuse(); }
+    };
+    unsubscribe = inner.subscribe(observe);
+    signal.addEventListener('abort', onStop, { once: true });
+    requireProof(!invalid && !signal.aborted && uncontested(true) && sessionManager.getLeafId() === base);
+    // Idle test and call are synchronous; _startRun takes the busy flag before
+    // its first await. Keep a rejection handler even if stop/contamination wins.
+    requireProof(!starting.has(inner)); starting.set(inner, nonce);
+    disarm = () => { if (starting.get(inner) === nonce) starting.delete(inner); };
+    const dispatch = inner.sendCustomMessage(input, { triggerTurn: true }).then(() => true, () => false);
+    const done = await Promise.race([dispatch, abandon]);
+    if (!done || invalid || !settled || !uncontested(true) || !exactBranch()) return signal.aborted ? unconfirmed() : withheld();
+    if (signal.aborted) return issuedAbort && runSignal.aborted && assistant.stopReason === 'aborted'
+      ? { ...failure('Shared Pi turn interrupted.'), interrupted: true } : unconfirmed();
+    if (runSignal.aborted || assistant.stopReason !== 'stop') return withheld();
+    return finalReply({ role: 'assistant', stopReason: 'stop', content: assistant.content.filter(visible) });
+  } catch { return signal?.aborted ? unconfirmed() : withheld(); }
+  finally {
+    disarm?.(); clearTimeout(timer);
+    if (onStop) signal.removeEventListener('abort', onStop);
+    unsubscribe?.();
+  }
+}
