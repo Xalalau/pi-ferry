@@ -14,11 +14,11 @@
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "https://github.com/xalalau/ferry-agent.git"
+    "url": "https://github.com/xalalau/pi-ferry.git"
   },
-  "homepage": "https://github.com/xalalau/ferry-agent",
+  "homepage": "https://github.com/xalalau/pi-ferry",
   "bugs": {
-    "url": "https://github.com/xalalau/ferry-agent/issues"
+    "url": "https://github.com/xalalau/pi-ferry/issues"
   },
   "engines": {
     "node": ">=22.19.0"
@@ -30,6 +30,7 @@
     "typecheck": "tsc --noEmit",
     "build": "node scripts/build-dist.mjs",
     "build:check": "node scripts/build-dist.mjs --check",
+    "test:host": "node --test --test-concurrency=1 tests/managed-layout.test.mjs host/tests/*.test.mjs",
     "prepack": "npm run build",
     "check": "node -e \"await import('./dist/pi-telegram/index.js'); console.log('pi-telegram: extension import ok')\"",
     "audit": "npm audit --omit=peer",
@@ -42,6 +43,7 @@
     "api/",
     "lib/",
     "native/",
+    "host/",
     "dist/",
     "README.md",
     "AGENTS.md",

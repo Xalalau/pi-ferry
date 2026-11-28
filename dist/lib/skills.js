@@ -6,7 +6,7 @@
 import { existsSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { resolveAgentDir } from "./paths.js";
+import { managedLayout, resolveAgentDir } from "./paths.js";
 const TELEGRAM_SKILLS_MODULE_PATH = fileURLToPath(import.meta.url);
 export function getTelegramExtensionPackageRoot(modulePath) {
     let current = dirname(modulePath);
@@ -39,7 +39,7 @@ export function registerTelegramSkillDiscovery(pi, modulePath = TELEGRAM_SKILLS_
     if (!isRawTelegramExtensionCheckout(modulePath, options))
         return false;
     pi.on("resources_discover", () => ({
-        skillPaths: [join(getTelegramExtensionPackageRoot(modulePath), "skills")],
+        skillPaths: [join(getTelegramExtensionPackageRoot(modulePath), "skills", ...(managedLayout ? ["telegram-bridge"] : []))],
     }));
     return true;
 }

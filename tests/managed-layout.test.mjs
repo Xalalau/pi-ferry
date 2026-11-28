@@ -22,6 +22,15 @@ test('managed storage keeps atomic config writes off the compatibility link and 
   assert.ok(lstatSync(link).isSymbolicLink());
   assert.equal(paths.resolveTelegramStatePath(), join(telegram, 'state', 'state.json'));
   assert.equal(paths.resolveTelegramAttachmentsDir(), join(tmpdir(), 'pi', 'telegram', 'attachments'));
+  const { createTelegramRuntimeStateCutover } = await import('../dist/lib/locks.js');
+  createTelegramRuntimeStateCutover(root).run(() => {
+    assert.ok(lstatSync(join(telegram, 'state/runtime/state.json.transaction')).isDirectory());
+  });
+  writeFileSync(join(telegram,'package.json'), '{}');
+  const { registerTelegramSkillDiscovery } = await import('../dist/lib/skills.js');
+  let discovered;
+  registerTelegramSkillDiscovery({on: (_name, handler) => { discovered = handler(); }}, join(telegram,'index.js'), {agentDir:root});
+  assert.deepEqual(discovered.skillPaths, [join(telegram,'skills','telegram-bridge')]);
   const { telegramStartupPorts } = await import('../dist/lib/lifecycle.js');
   const polling = { onSessionStart() { assert.fail('automatic lock probing in managed mode'); } };
   const connection = { prepare() { assert.fail('carried profile reconnect in managed mode'); } };
