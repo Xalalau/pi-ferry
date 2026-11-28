@@ -700,6 +700,27 @@ for (const change of ["replace-session", "same-context-restart", "clear", "relea
   });
 }
 
+for (const peerPid of [102, 101]) test(`Service start cannot adopt an occupied PID namespace (${peerPid})`, async () => {
+  const dir = mkdtempSync(join(tmpdir(), "service-lock-"));
+  const locksPath = join(dir, "owners.json"), ctx = { cwd: dir };
+  const owner = createTelegramLockRuntime({ locksPath, pid: 101, instanceId: "first" });
+  const candidate = createTelegramLockRuntime({ locksPath, pid: peerPid, instanceId: "second", isProcessAlive: () => false });
+  let starts = 0;
+  const runtime = createTelegramLockedPollingRuntime({ lock: candidate, hasBotToken: () => true,
+    resetDamagedState: () => assert.fail("Service boot cannot reset shared state"),
+    registerFollowerWithOwner: () => assert.fail("Service boot cannot become a follower"),
+    startPolling: () => { starts++; }, stopPolling: async () => {}, updateStatus() {},
+  });
+  try {
+    assert.ok(owner.acquire(ctx).ok);
+    const before = readFileSync(locksPath, "utf8");
+    assert.equal((await runtime.start(ctx, { vacantOnly: true })).ok, false);
+    assert.equal(starts, 0); assert.equal(readFileSync(locksPath, "utf8"), before);
+    owner.release();
+    assert.ok((await runtime.start(ctx, { vacantOnly: true })).ok); assert.equal(starts, 1);
+  } finally { await runtime.stop(); rmSync(dir, { recursive: true, force: true }); }
+});
+
 test("Current transport capture owns startup context across fresh same-session callers and sticky loss", async () => {
   const dir = mkdtempSync(join(tmpdir(), "pt-current-transport-"));
   const sessions = createTelegramSessionContextStore<{ cwd: string; sessionId: string }>({ getIdentity: ctx => ctx.sessionId });

@@ -155,6 +155,7 @@ export type TelegramLockState =
   | { kind: "stale"; lock: TelegramLockEntry };
 
 interface TelegramLockAcquireOptions {
+  vacantOnly?: true;
   force?: boolean;
   expectedOwner?: TelegramLockEntry;
   election?: boolean;
@@ -1267,14 +1268,16 @@ const activeRuntimeKernelTransactions = new Set<string>();
 export function createTelegramRuntimeStateCutover(agentDir: string) {
   if (!isAbsolute(agentDir) || resolve(agentDir) !== agentDir || agentDir.includes("\0"))
     throw new Error("Telegram runtime cutover requires an exact absolute agent directory.");
-  const agent = realpathSync(agentDir), tmp = join(agent, "tmp"), root = join(tmp, "pi-telegram");
+  const agent = realpathSync(agentDir), root = dirname(resolveTelegramStatePath(agent));
+  const scopeDirs = [root];
+  for (let parent = dirname(root); parent !== agent; parent = dirname(parent)) scopeDirs.push(parent);
   const runtime = join(root, "runtime"), guard = join(runtime, "state.json.transaction");
   const assertScope = () => {
     const aliased = (path: string) => {
       const entry = lstatSync(path, { throwIfNoEntry: false });
       return entry !== undefined && (!entry.isDirectory() || realpathSync(path) !== path);
     };
-    if (realpathSync(agentDir) !== agent || [tmp, root, runtime].some(aliased))
+    if (realpathSync(agentDir) !== agent || [...scopeDirs, runtime].some(aliased))
       throw new Error("Telegram runtime cutover storage scope is unavailable or aliased.");
   };
   const directory = join(agent, "telegram-kernel-cutover"), anchorPath = join(directory, "state.lock"), modePath = join(directory, "state.mode");
@@ -2130,6 +2133,7 @@ export function createTelegramLockRuntime<TContext extends TelegramLockContext>(
   // endpoint, secret and epoch belong to another protocol and must never become a follower target.
   const readLegacyOwner = (
     effectiveKey: string,
+    vacantOnly = false,
   ): TelegramLockEntry | undefined => {
     if (
       !options.legacyLocksPath ||
@@ -2147,8 +2151,8 @@ export function createTelegramLockRuntime<TContext extends TelegramLockContext>(
       const legacy = parseTelegramLockEntry(raw);
       if (
         !legacy ||
-        getLockState(legacy, -1, isAlive, stateOptions()).kind !==
-          "active-elsewhere"
+        (!vacantOnly && getLockState(legacy, -1, isAlive, stateOptions()).kind !==
+          "active-elsewhere")
       )
         return undefined;
       return {
@@ -2189,13 +2193,16 @@ export function createTelegramLockRuntime<TContext extends TelegramLockContext>(
     acquire: (ctx, acquireOptions = {}) =>
       transactOwners<TelegramLockAcquireResult>((locks) => {
         const effectiveKey = resolveEffectiveKey();
-        const legacy = readLegacyOwner(effectiveKey);
+        const legacy = readLegacyOwner(effectiveKey, acquireOptions.vacantOnly);
         if (legacy)
           return {
             result: { ok: false, lock: legacy } as const,
             changed: false,
           };
         const current = parseTelegramLockEntry(locks[effectiveKey]);
+        // Service boot is not operator-authorized takeover. Check under the
+        // owners transaction, before PID classification or compatible adoption.
+        if (acquireOptions.vacantOnly && current) return { result: { ok: false, lock: current } as const, changed: false };
         const observedState = getLockState(
           current,
           pid,
@@ -2532,6 +2539,7 @@ export function createTelegramDirectDeliveryOwnershipChecker<
 }
 
 interface TelegramLockedPollingStartOptions {
+  vacantOnly?: true;
   assertAuthority?: () => void;
   force?: boolean;
   forceFreshLeaderThread?: boolean;
@@ -2938,8 +2946,9 @@ export function createTelegramLockedPollingRuntime<
         await draining;
       }
       if (!selectedCurrent()) return cancelled;
-      if (!options.election) prepareConnection(ctx, isCurrent);
+      if (!options.election && !options.vacantOnly) prepareConnection(ctx, isCurrent);
       let acquired = deps.lock.acquire(ctx, {
+        ...(options.vacantOnly ? { vacantOnly: true } : {}),
         force: options.force,
         expectedOwner:
           options.election?.expectedOwner ??
@@ -2949,6 +2958,7 @@ export function createTelegramLockedPollingRuntime<
           ? options.election.expectedOwner
           : undefined,
       });
+      if (!acquired.ok && options.vacantOnly) return { ok: false, canTakeover: false, message: "Service start requires an unowned transport." };
       if (!acquired.ok && !options.election) {
         const currentState = deps.lock.getState();
         if (
