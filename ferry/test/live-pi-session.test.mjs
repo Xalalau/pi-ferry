@@ -433,3 +433,20 @@ test('a Ferry turn waits for the session MCP servers like a Web prompt; a failed
     assert.deepEqual(order, ready ? ['mcp', 'turn'] : ['mcp']); pi.close();
   }
 });
+
+test('interruptBusy aborts only a busy selected session and reports stopped, requested or failed truthfully', { timeout: 15000 }, async () => {
+  const {pi, share} = fixture();
+  assert.equal(await pi.interruptBusy(), 'idle'); // detached
+  const w = share('first-pi'); pi.attachPublished(w);
+  let aborts = 0; w.inner.abort = async () => { aborts++; };
+  assert.equal(await pi.interruptBusy(), 'idle'); assert.equal(aborts, 0);
+  w.snap.run.running = true; w.snap.run.streaming = true; w.inner.isIdle = false; assert.equal(pi.state(), 'busy');
+  w.inner.abort = async () => { aborts++; w.snap.run.running = false; w.snap.run.streaming = false; w.inner.isIdle = true; };
+  assert.equal(await pi.interruptBusy(), 'stopped'); assert.equal(aborts, 1); assert.equal(pi.state(), 'idle');
+  w.snap.run.compacting = true;
+  w.inner.abort = async () => { aborts++; throw Error('abort failed'); };
+  assert.equal(await pi.interruptBusy(), 'failed'); assert.equal(aborts, 2);
+  w.inner.abort = () => { aborts++; return new Promise(() => {}); }; // Pi never confirms idle.
+  assert.equal(await pi.interruptBusy(), 'requested'); assert.equal(aborts, 3);
+  assert.deepEqual(w.writes, []); pi.close(); assert.equal(await pi.interruptBusy(), 'idle'); assert.equal(aborts, 3);
+});

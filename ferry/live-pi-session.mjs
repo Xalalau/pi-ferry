@@ -20,6 +20,7 @@ const modelId = s => typeof s === 'string' && s.length <= 128 &&
   !/\s|:\/|::|^[^/:]+:0*[1-9]\d{0,4}\/|^[\w.-]+\.[\w-]+:\d+$|(?:^|\/)(?:localhost|(?:\d{1,3}\.){3}\d{1,3})(?:[:/]|$)/i.test(s) && !credentialLike(s);
 const providerId = s => modelId(s) && !s.includes('/');
 const modelReadMs = 5000;
+const interruptWaitMs = 3000;
 const safeName = s => typeof s === 'string' && s.trim() && s.isWellFormed() && Buffer.byteLength(s) <= 80 &&
   !/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(s) && !credentialLike(s);
 const levels = new Set(['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']);
@@ -378,6 +379,21 @@ export function createLivePiSession({ findLive, createRegular, refreshIndex, arc
     // idle check before dispatch nor a post-write receipt closes this window.
     // Route /compact to this notice BEFORE offering any remote confirmation.
     compactLocalNotice,
+    // Owner /stop or /abort while the selected session is busy with work that is not
+    // (or no longer) an active Ferry turn: Web/cron work, a compaction or retry, or a
+    // run whose Ferry turn was already withheld. AgentSession.abort() is Pi's own
+    // abort for the whole session (agent run, retry, compaction, branch summary),
+    // the same one Pi Web's abort uses. It resolves only once Pi is idle, so report
+    // 'stopped' only then; otherwise the abort is merely 'requested'.
+    async interruptBusy() {
+      const s = selected;
+      if (closed || !s || !granted(s) || idle(s)) return 'idle';
+      let stopped = false, failed = false, timer;
+      const abort = Promise.resolve().then(() => s.inner.abort()).then(() => { stopped = true; }, () => { failed = true; });
+      await Promise.race([abort, new Promise(resolve => { timer = setTimeout(resolve, interruptWaitMs); })]);
+      clearTimeout(timer);
+      return stopped ? 'stopped' : failed ? 'failed' : 'requested';
+    },
     compact: async () => { throw Error(compactLocalNotice); },
     // `progress` is the worker's display-only reporter for this claimed model turn.
     run: (text, signal, mediaJob, progress) => exclusive(async op => {

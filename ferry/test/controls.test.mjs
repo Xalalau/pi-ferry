@@ -79,7 +79,8 @@ test('only the live Ferry panel and catalogue describe shared Pi Web controls', 
   assert.match(help, /^\/sessions — .*shared in this activation/m);
   assert.match(help, /^\/compact — .*manually in Pi Web.*does not start compaction/m);
   assert.match(help, /^\/queue — .*only Ferry.*not the Pi Web or Telegram queue/m);
-  assert.match(help, /^\/abort — .*cannot cancel Pi Web or Telegram turns/m);
+  assert.match(help, /^\/abort — .*whatever the selected Pi session is doing; keep Ferry’s waiting turns/m);
+  assert.match(help, /^\/stop — .*clear Ferry’s waiting turns/m);
   const delivery = /final text and optional follow-up buttons, not attachments, voice or tool approvals/;
   assert.match(help, delivery);
   assert.match(help, /In Pi Web only: \/ferry-unshare .*unselected session; \/ferry-disconnect stops the whole Ferry receiver/);

@@ -32,8 +32,8 @@ const liveDescriptions = {
   continue: 'Queue a literal continuation in Ferry’s normal turn order',
   name: 'Rename the selected Pi conversation, not the shared timeline',
   settings: 'Configure this session’s Ferry input clock and answer buttons for this activation',
-  abort: 'Interrupt only the active Ferry turn; cannot cancel Pi Web or Telegram turns',
-  stop: 'Interrupt the active Ferry turn and clear Ferry’s waiting turns',
+  abort: 'Interrupt the active Ferry turn, or whatever the selected Pi session is doing; keep Ferry’s waiting turns',
+  stop: 'Interrupt like /abort and clear Ferry’s waiting turns',
 };
 const liveCatalogue = COMMANDS.map(({ command, description }) => `/${command} — ${liveDescriptions[command] ?? description}`).join('\n');
 const key = () => randomBytes(16).toString('hex');
@@ -56,6 +56,14 @@ const readOnlyView = op => op.kind === 'session-page' || op.kind === 'model-page
 const message = { message_id: 1, chat: { type: 'private', id: 1 }, from: { id: 1, is_bot: false } };
 const noop = () => {};
 const cannot = () => { throw Error('Operation refused or session unavailable.'); };
+
+const busyOutcome = {
+  stopped: 'Pi was busy outside an active Ferry turn. Pi interrupted its current work and is idle.',
+  requested: 'Pi was busy outside an active Ferry turn. Interruption requested; Pi has not confirmed it stopped yet. Check /status.',
+  failed: 'Pi is busy outside an active Ferry turn. The interruption request failed; Pi may still be working.',
+  unsupported: 'Pi is busy, but no Ferry turn is active. No interruption requested.',
+  idle: 'No active local turn to interrupt.',
+};
 
 export function createControls(pi, { now = () => performance.now() } = {}) {
   const live = pi.mode === 'live-pi';
@@ -485,9 +493,15 @@ export function createControls(pi, { now = () => performance.now() } = {}) {
         sendTextReply: async () => {
           // Native abort is fire-and-forget. Ferry must not publish its success wording until
           // the exact SDK turn confirms interruption and its own publication has settled.
-          text = interruption ? await interruption : live && pi.state() === 'busy' ? 'Pi is busy, but no Ferry turn is active. No interruption requested.' : 'No active local turn to interrupt.';
+          text = interruption ? await interruption : 'No active local turn to interrupt.';
         },
       });
+      // The owner asked to stop whatever Pi is doing, not only Ferry's own turn: Web or
+      // scheduled work, a compaction, or a run whose Ferry turn was already withheld.
+      if (!interruption && live && pi.state() === 'busy') {
+        const outcome = typeof pi.interruptBusy === 'function' ? await pi.interruptBusy().catch(() => 'failed') : 'unsupported';
+        text = busyOutcome[outcome] ?? busyOutcome.failed;
+      }
       return { text: `${text} ${stop ? clearCount(ctx.cleared) : 'Waiting turns kept.'} Waiting at claim: ${ctx.queued}.` };
     }
     async function dispatch({ name, args }) {

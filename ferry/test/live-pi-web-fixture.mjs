@@ -146,17 +146,26 @@ try {
   assert.deepEqual(fresh.inner.getActiveToolNames(),tools.get(first)); tools.set(fresh,tools.get(first));
   inners.set(fresh,fresh.inner); assert.ok(!fresh.inner.messages.some(m=>m.role==='assistant'));
   assert.ok(fresh.inner.systemPrompt.includes(marker)); assert.equal(calls.length,count+5);
-  // This turn belongs to Web, not Ferry. Even when it is on Ferry's selected
-  // wrapper neither a remote /abort nor stopping the connector may cancel it.
-  const hold = Promise.withResolvers(); let localSignal;
+  // These turns belong to Web, not Ferry. On Ferry's selected wrapper the owner's
+  // remote /abort interrupts one (Decided (Victor, 2026-11-28)); stopping the
+  // connector must never cancel it.
+  let hold = Promise.withResolvers(), localSignal;
   fresh.inner.agent.streamFunction = async (m,c,options) => {
-    localSignal = options.signal; await hold.promise; return fakeInference(fresh,m,c);
+    localSignal = options.signal;
+    await Promise.race([hold.promise, new Promise((_,reject) => options.signal.addEventListener('abort',() => reject(Error('aborted')),{once:true}))]);
+    return fakeInference(fresh,m,c);
   };
-  const local = web(fresh,'Ordinary Web work during Ferry disconnect.');
+  const interrupted = web(fresh,'Ordinary Web work interrupted from Ferry.');
   try {
     await until(()=>localSignal,'local Web turn reached provider');
     const beforeBusy = busyClaims; await until(()=>busyClaims > beforeBusy,'Ferry heartbeat reports Web busy');
-    const abort = await ferry('command','/abort'); assert.match(abort.text,/no Ferry turn is active.*No interruption requested/i);
+    const abort = await ferry('command','/abort'); assert.match(abort.text,/outside an active Ferry turn\. Pi interrupted its current work.*Waiting turns kept/i);
+    assert.equal(localSignal.aborted,true);
+  } finally { hold.resolve(); await interrupted.catch(()=>{}); }
+  hold = Promise.withResolvers(); localSignal = undefined;
+  const local = web(fresh,'Ordinary Web work during Ferry disconnect.');
+  try {
+    await until(()=>localSignal,'local Web turn reached provider');
     await web(first,'/ferry-disconnect'); assert.match(messages(first),/Ferry disconnected/);
     await status(second,/Ferry is disconnected/);
     assert.equal(localSignal.aborted,false); assert.ok(fresh.isRunning());

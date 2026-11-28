@@ -203,8 +203,9 @@ test('busy Pi permits browsing, never activation, interruption, archive or sessi
   v = await click(f, await f.cmd('/settings'), /Time injection/);
   assert.match(v.text, /UTC.*hidden \(default\)/); assert.doesNotMatch(v.text, /Telegram/);
   assert.ok(!cells(v).some(b => /always/.test(b.text)));
-  assert.match((await f.cmd('/abort', { queued: 1 })).text, /no Ferry turn.*kept/s);
-  assert.match((await f.cmd('/stop', { queued: 0, cleared: 1 })).text, /no Ferry turn.*Cleared waiting turns: 1/s);
+  // An adapter without interruptBusy cannot interrupt: say so, never claim it.
+  assert.match((await f.cmd('/abort', { queued: 1 })).text, /no Ferry turn.*No interruption requested.*kept/s);
+  assert.match((await f.cmd('/stop', { queued: 0, cleared: 1 })).text, /no Ferry turn.*No interruption requested.*Cleared waiting turns: 1/s);
   assert.deepEqual(f.writes, []);
   f.state = 'idle'; v = await click(f, await f.cmd('/model'), /model-002/);
   assert.ok((await click(f, v, /Activate/, { queued: 1 })).error);
@@ -255,4 +256,32 @@ test('native and Ferry comment forms are ordinary footer prompts; no approvals, 
     assert.deepEqual(cells(reply('Answer. ' + markup)), []);
   }
   assert.deepEqual(f.writes, []);
+});
+
+test('/stop and /abort interrupt a busy Pi session outside a Ferry turn and report the actual outcome', async () => {
+  const f = fixture(), calls = [];
+  let outcome = 'stopped';
+  const c = createControls({ mode: 'live-pi', state: () => f.state, info: () => f.selected,
+    interruptBusy: async () => { calls.push(f.state); if (outcome instanceof Error) throw outcome; return outcome; } });
+  const cmd = (text, ctx) => c.command(text, { busy: false, queued: 0, interrupt: assert.fail, signal, ...ctx });
+  // Idle: nothing to interrupt, no abort issued.
+  assert.match((await cmd('/abort')).text, /^No active local turn to interrupt\. Waiting turns kept\./);
+  assert.match((await cmd('/stop', { cleared: 0 })).text, /^No active local turn to interrupt\. Cleared waiting turns: 0\./);
+  assert.deepEqual(calls, []);
+  f.state = 'busy';
+  assert.match((await cmd('/abort', { queued: 2 })).text, /^Pi was busy outside an active Ferry turn\. Pi interrupted its current work and is idle\. Waiting turns kept\. Waiting at claim: 2\.$/);
+  assert.match((await cmd('/stop', { cleared: 3 })).text, /^Pi was busy outside an active Ferry turn\. Pi interrupted its current work and is idle\. Cleared waiting turns: 3\./);
+  outcome = 'requested';
+  assert.match((await cmd('/stop', { cleared: 0 })).text, /Interruption requested; Pi has not confirmed it stopped yet\./);
+  outcome = Error('abort rejected');
+  const failed = (await cmd('/abort')).text;
+  assert.match(failed, /interruption request failed; Pi may still be working/); assert.doesNotMatch(failed, /interrupted its/);
+  outcome = 'idle'; assert.match((await cmd('/abort')).text, /^No active local turn to interrupt\./);
+  assert.equal(calls.length, 5);
+  // An active Ferry turn keeps the exact-turn path; the session-wide abort is not used.
+  const exact = (await cmd('/abort', { busy: true, interrupt: async () => 'Ferry turn interrupted.' })).text;
+  assert.match(exact, /^Ferry turn interrupted\. Waiting turns kept\./); assert.equal(calls.length, 5);
+  // The standalone worker has no session-wide abort.
+  const standalone = createControls({ state: () => 'busy', info: () => f.selected, interruptBusy: assert.fail });
+  assert.match((await standalone.command('/abort', { busy: false, queued: 0, interrupt: assert.fail, signal })).text, /^No active local turn to interrupt\./);
 });
