@@ -2,7 +2,7 @@
 import { parseArgs } from 'node:util';
 import { pathToFileURL } from 'node:url';
 import { mkdtemp, rm } from 'node:fs/promises';
-import { bridgeTransport, localOrigin, modelBinding, readBridgeToken } from './local.mjs';
+import { bridgeTransport, localOrigin, modelOptions, readBridgeToken } from './local.mjs';
 
 // Report only fixed stage names. Parser, filesystem, provider and HTTP errors can carry private data.
 let stage = 'configuration (required flags, loopback origins, private token file)';
@@ -11,9 +11,12 @@ async function main() {
     console.log((await import('./help.mjs')).usage); return;
   }
   if (process.execArgv.length || process.env.NODE_OPTIONS || process.env.NODE_DEBUG || process.env.NODE_DEBUG_NATIVE) throw new Error('Use a clean Node invocation.');
-  const { values } = parseArgs({ options: Object.fromEntries(['ferry-origin', 'token-file', 'model-origin', 'model-id'].map(k => [k, { type: 'string' }])) });
+  const { values } = parseArgs({ options: {
+    'ferry-origin': { type: 'string' }, 'token-file': { type: 'string' }, 'model-origin': { type: 'string' },
+    'model-id': { type: 'string', multiple: true }, 'reasoning-model-id': { type: 'string', multiple: true },
+  } });
   const origin = localOrigin(values['ferry-origin']);
-  const binding = modelBinding(values['model-origin'], values['model-id']);
+  const binding = modelOptions(values['model-origin'], values['model-id'], values['reasoning-model-id']);
   if (binding.origin === origin) throw new Error('Use separate Ferry and model endpoints.');
   const token = await readBridgeToken(values['token-file']);
   const stop = new AbortController(), shutdown = () => stop.abort();

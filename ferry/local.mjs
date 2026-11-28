@@ -18,6 +18,15 @@ export function modelBinding(origin, id) {
   return Object.freeze({ origin: localOrigin(origin), id });
 }
 
+// Operator assertions, never model discovery. One origin for the entire ordered allowlist.
+export function modelOptions(origin, ids, reasoningIds = []) {
+  if (!Array.isArray(ids) || !ids.length || ids.length > 16 || new Set(ids).size !== ids.length ||
+      !Array.isArray(reasoningIds) || reasoningIds.length > ids.length || new Set(reasoningIds).size !== reasoningIds.length ||
+      reasoningIds.some(id => !ids.includes(id))) throw new Error('Invalid local model allowlist.');
+  for (const id of ids) modelBinding(origin, id);
+  return Object.freeze({ origin, id: ids[0], ids: Object.freeze([...ids]), reasoningIds: Object.freeze([...reasoningIds]) });
+}
+
 export async function readBridgeToken(path) {
   let handle;
   try {
