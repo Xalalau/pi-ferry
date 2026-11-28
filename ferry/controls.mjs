@@ -244,14 +244,8 @@ export function createControls(pi, { now = () => performance.now() } = {}) {
     async function queue(args) {
       if (args === 'clear') return { text: `${clearCount(ctx.cleared)} Waiting at claim: ${ctx.queued}.` };
       if (args) return failure('Use /queue or /queue clear.');
-      if (ctx.queued) return { text: `Waiting turns: ${ctx.queued}. /queue clear cancels only waiting work.`, inline_keyboard: [[{ text: '⬆️ Main menu', command: '/start' }], [{ text: '🔄 Refresh', command: '/queue' }], [{ text: 'Next waiting turn', command: '/next' }], [{ text: 'Clear waiting turns', command: '/queue clear' }]] }; // Ferry retires all prior command keyboards at the session boundary.
-      let view;
-      // A zero-count claim positively proves this native empty queue snapshot. Never make
-      // up per-item identities/lanes from a non-zero count; Ferry owns those receipts.
-      const menu = createTelegramQueueMenuRuntime({ telegramQueueStore: { getQueuedItems: () => [] }, getModelMenuState: async () => ({}), storeModelMenuState: noop,
-        sendInteractiveMessage: async (_c, html, _mode, markup) => { view = nativeView(html + '\nWaiting turns: 0.', markup, project(data => data.startsWith('queue:refresh') && '/queue')); return 1; },
-      });
-      await menu.openQueueMenu(1, 1, {}); return view;
+      const { queueView } = await import('./queue-controls.mjs');
+      return queueView(createTelegramQueueMenuRuntime, ctx.queueSnapshot, ctx.queued);
     }
     async function interruptCommand(stop) {
       let interruption, text;

@@ -53,7 +53,10 @@ export async function runWorker({ transport, pi, signal, interval = 500 }) {
             return turn.interrupted ? 'Local turn interrupted.' : 'Local turn settled; interruption not confirmed.';
           };
           const op = control = { publishing: false };
-          op.done = controls.command(job.text, { busy: !!turn, queued: claim.queue_count, cleared: claim.cleared_count, signal: live, interrupt })
+          // /next may interrupt only for executable work, not a skipped receipt.
+          const queued = job.text === '/next' && claim.queue_ready_count !== undefined ? claim.queue_ready_count : claim.queue_count;
+          if (!Number.isSafeInteger(queued) || queued < 0 || queued > claim.queue_count) throw Error('Invalid waiting count.');
+          op.done = controls.command(job.text, { busy: !!turn, queued, queueSnapshot: job.text === '/queue' ? claim.queue_snapshot : undefined, cleared: claim.cleared_count, signal: live, interrupt })
             .then(result => { op.publishing = true; return publish(fence, result); }).catch(fail).finally(() => { if (control === op) control = undefined; });
         } else {
           if (busy || active) throw Error('Overlapping prompt claim refused.');

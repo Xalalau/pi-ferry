@@ -41,7 +41,7 @@ test('wire: continuation uses native literal and exclusive turn lane; next never
     }};
   const {submit,claims}=run(pi,t); const continuation=submit('/continue'); await started.promise;
   assert.match((await submit('/next',{queued:0})).text,/empty/); assert.equal(aborts,0);
-  const queue=await submit('/queue',{queued:1});assert.ok(queue.inline_keyboard.flat().some(b=>b.command==='/queue clear'));
+  const queue=await submit('/queue',{queued:1});assert.match(queue.text,/Type \/queue clear/);assert.ok(!queue.inline_keyboard.flat().some(b=>['/queue clear','/next'].includes(b.command)));
   assert.match((await submit('/queue clear',{cleared:1})).text,/Cleared waiting turns: 1/);assert.equal(aborts,0);
   assert.match((await submit('/new',{queued:1})).text,/Idle session/);
   assert.match((await submit('/next',{queued:1})).text,/Local turn interrupted/); assert.ok((await continuation).error);assert.equal(aborts,1);
