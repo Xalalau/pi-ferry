@@ -101,7 +101,9 @@ export function registerFerryExtension(pi, ports = defaultPorts, host = globalTh
       void a.done.catch(() => {});
       await ready.promise;
       if (same() && a.pi.publication(w) === 'selected') { ctx.ui.setStatus?.('ferry', 'Ferry: connected'); info(ctx, 'Connected. Open Agent in Ferry and send a message to this Pi session.'); }
-    } catch { if (current()) info(ctx, `Ferry could not connect (${stage}). Verify the Pi Web version, Ferry address, AI token and file permissions. No automatic retry.`, 'error'); }
+    } catch { if (current()) info(ctx, stage === 'Pi Web compatibility'
+      ? 'Ferry could not connect (Pi Web compatibility). Could not bind this session to a single supported Pi Web runtime. No AI token was read or sent.'
+      : `Ferry could not connect (${stage}). Verify the Ferry address, AI token and file permissions. No automatic retry.`, 'error'); }
     finally { if (!a.done) { try { await a.pi?.close(); } finally { dispose(); } } }
   });
   command('ferry-status', 'Show the local Ferry connection without reading a token', async ctx => {

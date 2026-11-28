@@ -1,14 +1,19 @@
 // Bind the same regular Web session factory as the Telegram host, not its service or bot.
 import { createRequire } from 'node:module';
-import { dirname, isAbsolute } from 'node:path';
+import { dirname, isAbsolute, join, sep } from 'node:path';
 import { loadPiWeb } from '../host/pi-web.mjs';
 import { webSessionPorts } from '../host/web-directory.mjs';
 import { loadArchiveRoutes } from './web-host.mjs';
 
 export function webPackage() {
-  const entry = process.argv[1];
-  if (!entry || !isAbsolute(entry)) throw Error('Pi Web process required.');
-  return dirname(createRequire(entry).resolve('@agegr/pi-web/package.json'));
+  // A launcher outside Web's dependency tree can already be serving this session.
+  // Identify its resident CJS runtime, not a package guessed from argv, cwd or NODE_PATH.
+  const suffix = sep + join('node_modules','@agegr','pi-web','.next','server','webpack-runtime.js');
+  const cache = createRequire(import.meta.url).cache;
+  const owners = Object.keys(cache).filter(file => isAbsolute(file) && file.endsWith(suffix) &&
+    cache[file]?.loaded && cache[file].filename === file && typeof cache[file].exports === 'function');
+  if (owners.length !== 1) throw Error('One running Pi Web runtime is required.');
+  return dirname(dirname(dirname(owners[0])));
 }
 
 export async function pinnedLivePiWeb(pkg = webPackage()) {

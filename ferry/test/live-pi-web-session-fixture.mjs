@@ -36,8 +36,8 @@ export async function web(w,message) {
 export async function sessions({pkg, runtime, sentinel = false, answerUI = (_w, e) => e.method === 'confirm' ? {confirmed:true} : {value:e.placeholder}}) {
   const {loadPiWeb} = await import(new URL('host/pi-web.mjs',runtime));
   const {pinnedLivePiWeb} = await import(new URL('ferry/live-pi-web.mjs',runtime));
-  const native = await pinnedLivePiWeb(pkg);
-  const {sdk, manager} = await loadPiWeb({pkg}); // Independent oracle: SDK class and the normal list used by the Web UI.
+  const {sdk, manager} = await loadPiWeb({pkg}); // Host loads the real Web runtime, independently of Ferry.
+  const native = await pinnedLivePiWeb(); // The extension must rediscover that same owner without a package argument.
   const ai = await import(pathToFileURL(join(dirname(dirname(pkg)),'@earendil-works/pi-ai/dist/index.js')));
   assert.equal(sdk.getAgentDir(),agentDir);
   const first = (await manager.OF('control','',workspace)).session;

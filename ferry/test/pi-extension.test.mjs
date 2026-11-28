@@ -63,6 +63,14 @@ test('Ferry registers its own commands and one guarded artifact tool; cancellati
   p.ctx.hasUI = false; await p.call('ferry-connect'); assert.deepEqual(f.log, []);
 });
 
+test('Web compatibility failure explains that no credential was used and never starts registration', async () => {
+  const f = fixture(), session = f.add('unavailable-web');
+  f.ports.web = async () => { throw Error('private loader diagnostic'); };
+  session.ctx.ui.input = assert.fail;
+  assert.match(await session.call('ferry-connect'), /Pi Web compatibility.*No AI token was read or sent/);
+  assert.equal(f.claims, 0); assert.deepEqual(f.log, []); assert.deepEqual(session.checks, []);
+});
+
 test('one receiver; foreign sessions cannot overtake or disconnect it; published session lifecycle still fails closed', async () => {
   const f = fixture(), a = f.add('first-fixture'), b = f.add('second-fixture'), stranger = f.add('other-fixture');
   assert.match(await a.call('ferry-connect'),/Connected/); assert.equal(f.claims,1); assert.equal(f.pi.info().id,a.w.sessionId);

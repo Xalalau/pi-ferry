@@ -1,6 +1,6 @@
 # Live connector compatibility
 
-The live extension needs the **running Pi Web server that owns the selected session**. An installed Pi SDK, a session JSONL file, a TUI session ID or a matching version string alone is not enough. There is no fallback to another process, another session or the standalone model.
+The live extension needs the **running Pi Web server that owns the selected session**. An installed Pi SDK, a session JSONL file, a TUI session ID or a matching version string alone is not enough. The live connector locates the single Web runtime already loaded in the current Node process, not a package next to its launcher. This also supports an external startup wrapper. If there is no such runtime, or more than one candidate, it stops before reading the AI token. There is no fallback to another process, another session or the standalone model.
 
 | Component | What the live connector expects |
 | --- | --- |

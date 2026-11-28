@@ -7,8 +7,8 @@ This package connects Ferry's shared **Agent** timeline to a Pi Web session you 
 Use the Pi Web account and its intended profile (`PI_CODING_AGENT_DIR` if nondefault). Put the **entire folder** in a permanent location with trusted writers, outside Pi's `extensions/` directories. If given an npm-format `.tgz`, verify its digest against a trusted copy, then extract it there first. For example, with a **new** destination in Bash:
 
 ```bash
-PKG="$HOME/.local/share/pi-packages/pi-ferry-1.1.0"
-ARCHIVE=/absolute/path/to/pi-ferry-1.1.0.tgz
+PKG="$HOME/.local/share/pi-packages/pi-ferry-1.1.1"
+ARCHIVE=/absolute/path/to/pi-ferry-1.1.1.tgz
 ( set -eu; umask 077; mkdir -p -- "$(dirname "$PKG")"; mkdir -- "$PKG"; tar -xzf "$ARCHIVE" -C "$PKG" --strip-components=1 )
 ```
 
