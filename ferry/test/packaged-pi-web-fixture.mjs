@@ -12,7 +12,8 @@ import {root,agentDir,firstOnly,secondOnly,remote,follow,final,detail,proof,prep
 
 const [pkg,origin,checkoutEntry,qualification] = process.argv.slice(2);
 const withBrowser = qualification === 'browser-media', browserDone = Promise.withResolvers();
-prepareProfile({},withBrowser ? {input:['text','image']} : {}); // no packages/extension path override; stock resource discovery only
+const steps = new Map(['addModel','replaceModel','removeModel','holdSwitch','releaseSwitch','hold','release'].map(name=>[name,Promise.withResolvers()]));
+prepareProfile({},withBrowser ? {input:['text','image']} : {},withBrowser); // no packages/extension path override; stock resource discovery only
 assert.match(origin,/^http:\/\/127\.0\.0\.1:\d+$/);
 assert.throws(()=>readFileSync(checkoutEntry),{code:'EACCES'});
 const installed = join(agentDir,'extensions/pi-ferry/runtime/');
@@ -52,6 +53,7 @@ http.Agent.prototype.createConnection = (opts,done) => {
 };
 process.on('message',(id,socket)=>{
   if (withBrowser && id?.event==='media-browser-complete' && !socket) {browserDone.resolve();return;}
+  if (withBrowser && id?.event==='web-writer-step' && !socket) {assert.ok(steps.has(id.name)); steps.get(id.name).resolve();return;}
   assert.ok(pending.has(id) && socket); const ready = pending.get(id); pending.delete(id); ready(socket);
 });
 
@@ -176,13 +178,23 @@ try {
     await web(second,'/ferry-connect'); assert.match(notices().at(-1),/Connected\. Open Agent/);
     assert.equal((await state()).media_version,1,'live media negotiation required');
     const checksBeforeBrowser = checks();
+    const {controlsPeer}=await import('./packaged-controls-fixture.mjs'), peer=await controlsPeer(h);
     const {mediaModel}=await import('./packaged-media-model.mjs'), model=await mediaModel({pkg,w:second});
     const {registerFixtureVoice}=await import('./packaged-media-voice.mjs');
     const speech=await registerFixtureVoice(second,pathToFileURL(installed));
-    try { process.send({event:'media-browser-ready',timeline:enabled.timeline_id}); await browserDone.promise; model.check(); speech.check(); }
-    finally {speech.close();model.close();}
-    assert.equal(routes.filter(path=>path==='/api/v1/ai/attachment').length,5);
-    assert.equal(checks()-checksBeforeBrowser,5,'three prompt admissions plus STT and TTS rechecks');
+    try {
+      process.send({event:'media-browser-ready',timeline:enabled.timeline_id});
+      try { await steps.get('addModel').promise; model.check(); speech.check(); }
+      finally { speech.close(); model.close(); }
+      assert.equal(routes.filter(path=>path==='/api/v1/ai/attachment').length,5);
+      assert.equal(checks()-checksBeforeBrowser,5,'three media prompts plus STT and TTS rechecks');
+      for (const name of steps.keys()) {
+        await steps.get(name).promise; const model=await peer[name](); process.send({event:'web-writer-confirmed',name,model});
+      }
+      await browserDone.promise;
+      const {messages}=await api(timeline+'/messages?limit=200',device); assert.ok(messages.length<200);
+      peer.check(messages); assert.equal(checks()-checksBeforeBrowser,6,'only one further prompt admission');
+    } finally { await peer.close(); }
     assert.equal(unexpected,0); await web(second,'/ferry-disconnect');
   }
 } finally {

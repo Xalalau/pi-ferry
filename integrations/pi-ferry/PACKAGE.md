@@ -7,8 +7,8 @@ This package connects Ferry's shared **Agent** timeline to a Pi Web session you 
 Use the Pi Web account and its intended profile (`PI_CODING_AGENT_DIR` if nondefault). Put the **entire folder** in a permanent location with trusted writers, outside Pi's `extensions/` directories. If given an npm-format `.tgz`, verify its digest against a trusted copy, then extract it there first. For example, with a **new** destination in Bash:
 
 ```bash
-PKG="$HOME/.local/share/pi-packages/pi-ferry-1.1.1"
-ARCHIVE=/absolute/path/to/pi-ferry-1.1.1.tgz
+PKG="$HOME/.local/share/pi-packages/pi-ferry-1.1.2"
+ARCHIVE=/absolute/path/to/pi-ferry-1.1.2.tgz
 ( set -eu; umask 077; mkdir -p -- "$(dirname "$PKG")"; mkdir -- "$PKG"; tar -xzf "$ARCHIVE" -C "$PKG" --strip-components=1 )
 ```
 
@@ -34,6 +34,8 @@ To uninstall, disconnect Ferry first if active, coordinate shutdown of processes
 ## Commands, menus and optional sharing
 
 In Agent, **Commands** offers the connected catalogue. Choosing a command fills the draft; press **Send** to run it. `/start` opens the main panel. Native menu buttons act on that menu; answer buttons submit literal follow-up prompts, never approve tools. `/queue` shows Ferry's waiting work, not other Pi Web or Telegram turns. `/settings` can hide answer buttons for this session without disabling native controls. Run `/compact` locally in Pi Web while idle.
+
+The live `/model` picker reads the selected Pi SDK’s available chat models, across providers, each time it opens. A button identifies an exact provider/model pair; `/model <id>` works only when unambiguous. A changed catalogue invalidates previous choices. Ferry has no list of cloud or local model names and does not install, load or probe model servers. Provider discovery, credentials and the models a Pi session actually makes available remain Pi’s responsibility.
 
 Templates are private by default. To make selected, no-argument Pi prompt templates available, invoke `/ferry-share templates` **in the already shared Pi Web session** and review which exact names and full bodies all readers of Agent may see. In Ferry use `/start → Prompt templates`, preview the text, then choose **Run**. Merely viewing a template does not call the model. Use the local sharing command again to withdraw consent; this cannot erase previously published previews. Independent Pi and Telegram turns are not forwarded.
 

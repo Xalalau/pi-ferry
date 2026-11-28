@@ -67,6 +67,7 @@ export function liveBridgeTransport(origin, token) {
       req = client.request(target + path, { agent, method: 'POST', signal: live,
         lookup: privateLookup, autoSelectFamily: false, rejectUnauthorized: true, maxHeaderSize: 16 * 1024,
         headers: { 'Content-Type': files ? body.type : 'application/json', Accept: binary ? 'application/octet-stream' : 'application/json',
+          ...(path === '/api/v1/ai/claim' && data?.controls_version === 2 && { 'X-Ferry-AI-Views': '1' }),
           ...(offer && { 'X-Ferry-AI-Media': '1' }), ...(files && { 'Content-Length': body.size }), Authorization: `Bearer ${token}` } });
       const res = await new Promise((ok, fail) => {
         req.on('error', fail);

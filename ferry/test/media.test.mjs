@@ -98,6 +98,7 @@ test('transport: header negotiation only on V2, exact fixed POST and arbitrary b
   });
   for (const [v,offer] of [[1,true],[2,false],[2,true]]) {
     await bridge.claim({controls_version:v},signal(),offer);
+    assert.equal(calls.at(-1).h['x-ferry-ai-views'],v===2 ? '1' : undefined);
     assert.equal(calls.at(-1).h['x-ferry-ai-media'],offer && v===2 ? '1' : undefined); assert.deepEqual(calls.at(-1).body,{controls_version:v});
   }
   for (const bad of [{...fence,extra:1},{...fence,id:'bad-id'},{...fence,file_id:'f'.repeat(33)}]) await assert.rejects(bridge.attachment(bad,3,signal()));

@@ -12,15 +12,19 @@ export const final = 'File checked.', detail = 'Follow-up stayed in the second W
 export const firstOnly = 'First Web session private history.', secondOnly = 'Second Web session local history.';
 export const workspace = process.cwd(), { HOME:root, PI_CODING_AGENT_DIR:agentDir } = process.env;
 
-export function prepareProfile(settings = {}, modelOptions = {}) {
+export function prepareProfile(settings = {}, modelOptions = {}, twinProviders = false) {
   assert.ok(/^\/tmp\/ferry-live-pi-[A-Za-z0-9]+$/.test(root) && workspace === join(root,'project') && agentDir === join(root,'agent'));
   assert.equal(process.permission.has('net'),false);
   assert.equal(process.permission.has('child'),false);
   assert.throws(() => readFileSync('/etc/passwd'), { code:'EACCES' }); // Landlock, not a mock of fs
   writeFileSync(join(workspace,'AGENTS.md'),marker);
   writeFileSync(join(workspace,'proof.txt'),proof);
-  writeFileSync(join(agentDir,'models.json'),JSON.stringify({providers:{fixture:{baseUrl:'http://127.0.0.1:1/v1',api:'openai-completions',apiKey:'fixture-only',models:[{id:'stock-web-test',...modelOptions}]}}}));
-  writeFileSync(join(agentDir,'settings.json'),JSON.stringify({defaultProvider:'fixture',defaultModel:'stock-web-test', retry:{enabled:false},cacheWarming:'off', ...settings}));
+  // The browser gate needs two eligible SDK descriptors with the SAME id. Both endpoints
+  // are inert; the simulator replaces only inference, never registry discovery or setModel.
+  const provider = {baseUrl:'http://127.0.0.1:1/v1',api:'openai-completions',apiKey:'fixture-only',models:[{id:'stock-web-test',...modelOptions}]};
+  const providers = twinProviders ? {'fixture-cloud':provider,'llama.cpp':provider} : {fixture:provider};
+  writeFileSync(join(agentDir,'models.json'),JSON.stringify({providers}));
+  writeFileSync(join(agentDir,'settings.json'),JSON.stringify({defaultProvider:twinProviders?'fixture-cloud':'fixture',defaultModel:'stock-web-test', retry:{enabled:false},cacheWarming:'off', ...settings}));
 }
 
 export async function until(check, description) {

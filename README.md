@@ -10,10 +10,10 @@ Use Ferry’s shared **Agent** timeline to work in the **same session you have o
 
 On POSIX with Node ≥22.19.0, use the account and agent directory of the **Pi Web server**, not a separate TUI profile (set `PI_CODING_AGENT_DIR` if nondefault). Choose **one** install method. Check `pi list` and the profile’s extensions first; if Ferry is already installed, don’t add a second copy. Leave Telegram as it is.
 
-**Local Pi package:** obtain the trusted, generated `pi-ferry-1.1.1` package directory or [build it from a prepared checkout](docs/ferry-pi-install.md). If transferring a `.tgz`, verify and extract it first. Keep the folder at a permanent path outside `extensions/`, then register **that directory**, not the archive or repository root:
+**Local Pi package:** obtain the trusted, generated `pi-ferry-1.1.2` package directory or [build it from a prepared checkout](docs/ferry-pi-install.md). If transferring a `.tgz`, verify and extract it first. Keep the folder at a permanent path outside `extensions/`, then register **that directory**, not the archive or repository root:
 
 ```sh
-PKG="$HOME/.local/share/pi-packages/pi-ferry-1.1.1"  # replace with the actual package directory
+PKG="$HOME/.local/share/pi-packages/pi-ferry-1.1.2"  # replace with the actual package directory
 pi install "$PKG"
 pi list
 ```
@@ -50,7 +50,7 @@ In that regular **Pi Web** session, run **`/ferry-connect`** without arguments. 
 
 Choose **Open Agent** under **Settings → Integrations**. When **Connector online** appears, send `/start` for the panel or `/help` for controls. Type a prompt such as `Use the read tool to summarize the public README in this workspace.` and press **Send**. The final text appears in Ferry; the turn belongs to the selected Pi Web conversation. A heartbeat or `/status` alone does not test the model.
 
-With a media-capable Ferry Server/Web and the live extension, select files in **Agent**, add an optional caption and press **Send**. That explicit selection is submitted together; separate sends are separate prompts. Ordinary timelines and previously shared files are not forwarded. The selected Pi gets real file bytes and, when supported, image blocks. It can return generated files with `ferry_attach`, alongside final text and optional one-shot follow-up buttons. [File limits, temporary storage, tool permissions and receipt recovery](integrations/pi-ferry/PACKAGE.md#sending-and-returning-files). A follow-up is a prompt, not tool approval. A text-only connector cannot accept file prompts; remote tool approval and model-token streaming are not provided. `/model` offers available models from the selected Pi session’s current provider. For compaction, run Pi’s native `/compact` **in Pi Web** while idle, not from Ferry.
+With a media-capable Ferry Server/Web and the live extension, select files in **Agent**, add an optional caption and press **Send**. That explicit selection is submitted together; separate sends are separate prompts. Ordinary timelines and previously shared files are not forwarded. The selected Pi gets real file bytes and, when supported, image blocks. It can return generated files with `ferry_attach`, alongside final text and optional one-shot follow-up buttons. [File limits, temporary storage, tool permissions and receipt recovery](integrations/pi-ferry/PACKAGE.md#sending-and-returning-files). A follow-up is a prompt, not tool approval. A text-only connector cannot accept file prompts; remote tool approval and model-token streaming are not provided. `/model` asks the selected Pi session’s SDK for its currently available models across providers, including local ones. There is no connector model list to maintain. Each new picker reads again, and a withdrawn choice cannot select a replacement. Choose by provider and model; browsing does not start inference or change the active model. Run `/queue` to inspect waiting Ferry turns, not other Pi Web or Telegram work. For compaction, run Pi’s native `/compact` **in Pi Web** while idle, not from Ferry.
 
 ## Choose, withdraw or stop
 

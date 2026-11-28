@@ -13,7 +13,12 @@ const compactLocalNotice = 'Ferry did not start compaction. When this session is
 const refuse = () => { throw Error('Live Pi operation unavailable or no longer authorized.'); };
 const check = value => { if (!value) refuse(); };
 const safeId = s => typeof s === 'string' && SESSION_ID.test(s) && !/\s/.test(s) && !credentialLike(s);
-const modelId = s => typeof s === 'string' && /^[A-Za-z0-9][A-Za-z0-9.:/_-]{0,127}$/.test(s) && !/\s|:\/\//.test(s) && !credentialLike(s);
+// Exact relative namespaces (including nested GGUF names) and tags. Never strip a private path to make it fit.
+const modelId = s => typeof s === 'string' && s.length <= 128 &&
+  /^[A-Za-z0-9][A-Za-z0-9._:-]*(?:\/[A-Za-z0-9][A-Za-z0-9._:-]*)*$/.test(s) &&
+  !/\s|:\/|::|^[^/:]+:0*[1-9]\d{0,4}\/|^[\w.-]+\.[\w-]+:\d+$|(?:^|\/)(?:localhost|(?:\d{1,3}\.){3}\d{1,3})(?:[:/]|$)/i.test(s) && !credentialLike(s);
+const providerId = s => modelId(s) && !s.includes('/');
+const modelReadMs = 5000;
 const safeName = s => typeof s === 'string' && s.trim() && s.isWellFormed() && Buffer.byteLength(s) <= 80 &&
   !/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(s) && !credentialLike(s);
 const levels = new Set(['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']);
@@ -39,7 +44,7 @@ export function createLivePiSession({ findLive, createRegular, refreshIndex, arc
     (keepAlive === undefined || typeof keepAlive === 'function') && typeof workspace === 'string' && isAbsolute(workspace) && resolve(workspace) === workspace);
   const entries = new Map(), byWrapper = new WeakMap(), retired = new Set(), pendingControls = new Set();
   const reviewGuards = new WeakMap(); // Fresh cancellation signal per reviewed run, never keyed by prompt text.
-  let selected, release, operation, selectionEpoch = 0, closed = false, initial = true;
+  let selected, release, operation, modelRead, selectionEpoch = 0, closed = false, initial = true;
 
   function regular(w, id, inner, sm) {
     // Look up only the candidate ID. Test identities BEFORE getters which on
@@ -89,7 +94,7 @@ export function createLivePiSession({ findLive, createRegular, refreshIndex, arc
     const previous = release;
     const lease = s && keepAlive?.(s.w, () => selected === s && granted(s));
     check(lease === undefined || typeof lease === 'function');
-    selected = s; selectionEpoch++; release = lease; initial = false; previous?.();
+    selected = s; selectionEpoch++; modelRead?.abort(); release = lease; initial = false; previous?.();
   }
   function publication(w) {
     const s = byWrapper.get(w);
@@ -234,21 +239,23 @@ export function createLivePiSession({ findLive, createRegular, refreshIndex, arc
     try { check(op.current() && !op.signal.aborted && unchanged() && (!op.reviewCurrent || op.reviewCurrent())); return await act(s); }
     finally { op.cancel.signal.removeEventListener('abort', releaseLock); releaseLock(); }
   }
-  function candidates(s) {
-    const provider = s.inner.model?.provider, choices = new Map();
-    if (!modelId(provider)) return choices;
-    const scope = s.inner.scopedModels, available = s.inner.modelRuntime.getAvailableSnapshot();
-    check(Array.isArray(available) && Array.isArray(scope));
-    const scoped = scope.length && new Set(scope.filter(row => row.model.provider === provider).map(row => row.model.id));
-    for (const m of available) {
-      if (m.provider !== provider || !modelId(m.id) || (scoped && !scoped.has(m.id))) continue;
-      choices.set(m.id, choices.has(m.id) ? null : m); // Never pick the first ambiguous match.
+  function candidates(available) {
+    const pairs = new Map(), ids = new Map();
+    check(Array.isArray(available));
+    for (const model of available) {
+      const publicModel = descriptor(model);
+      if (!publicModel) continue;
+      const { provider, id } = publicModel, pair = `${provider}\0${id}`, row = { model, publicModel };
+      pairs.set(pair, pairs.has(pair) ? null : row); // Even identical repeated rows are ambiguous.
+      ids.set(id, ids.has(id) ? null : row);
     }
-    for (const [id, m] of choices) if (!m) choices.delete(id);
-    return choices;
+    return { pairs, ids };
   }
   function descriptor(m) {
-    return m && modelId(m.provider) && modelId(m.id) ? { id: m.id, provider: m.provider, reasoning: m.reasoning === true } : undefined;
+    const provider = m?.provider;
+    if (!providerId(provider)) return undefined;
+    const id = m.id;
+    return modelId(id) ? { id, provider, reasoning: m.reasoning === true } : undefined;
   }
   function thinkingLevels() {
     if (!granted(selected) || !descriptor(selected.inner.model)) return [];
@@ -307,21 +314,50 @@ export function createLivePiSession({ findLive, createRegular, refreshIndex, arc
       check(safeName(name)); op.source.inner.setSessionName(name.trim());
       check(op.current() && op.source.inner.sessionName === name.trim()); await refreshIndex();
     }),
+    async listModelDescriptors(inputSignal) {
+      const s = selected, epoch = selectionEpoch;
+      check(!inputSignal?.aborted && !closed);
+      if (!s) return [];
+      check(granted(s));
+      const { modelRuntime: runtime, model, scopedModels, thinkingLevel } = s.inner;
+      modelRead?.abort();
+      const read = modelRead = new AbortController();
+      const signal = inputSignal ? AbortSignal.any([read.signal, inputSignal]) : read.signal;
+      const expires = performance.now() + modelReadMs, timer = setTimeout(() => read.abort(), modelReadMs);
+      try {
+        // Full picker, not cycle scope. getAvailable checks current provider availability/auth;
+        // refresh() is a different operation which can reload config and refresh provider catalogs.
+        const available = await interruptible(Promise.resolve(runtime.getAvailable(undefined, { signal })), signal);
+        check(!signal.aborted && performance.now() < expires && selected === s && selectionEpoch === epoch && granted(s) && s.inner.modelRuntime === runtime &&
+          s.inner.model === model && s.inner.scopedModels === scopedModels && s.inner.thinkingLevel === thinkingLevel);
+        // SDK 1.6 returns the published array itself. Don't project an answer overtaken by a registry update.
+        check(runtime.getAvailableSnapshot() === available);
+        const rows = [];
+        for (const row of candidates(available).pairs.values()) if (row) rows.push(row.publicModel);
+        return rows;
+      } catch { refuse(); } // No stale snapshot fallback or provider diagnostics in the shared timeline.
+      finally { clearTimeout(timer); if (modelRead === read) modelRead = undefined; }
+    },
     listModels() {
       if (!granted(selected)) return [];
-      const models = candidates(selected), id = selected.inner.model?.id;
-      // Keep the active choice visible in the worker's bounded menu.
-      return [...new Set([...(models.has(id) ? [id] : []), ...models.keys()])].slice(0, 128);
+      // Legacy ID-only readers cannot represent more than one provider for an ID.
+      return [...candidates(selected.inner.modelRuntime.getAvailableSnapshot()).ids.values()].filter(Boolean).map(row => row.publicModel.id);
     },
-    modelDescriptor(id) {
-      if (!granted(selected) || !modelId(id)) return undefined;
-      return descriptor(selected.inner.model?.id === id ? selected.inner.model : candidates(selected).get(id));
+    modelDescriptor(id, provider) {
+      if (!granted(selected) || !modelId(id) || (provider !== undefined && !providerId(provider))) return undefined;
+      const { ids, pairs } = candidates(selected.inner.modelRuntime.getAvailableSnapshot());
+      return (provider === undefined ? ids.get(id) : pairs.get(`${provider}\0${id}`))?.publicModel;
     },
-    setModel: id => exclusive(op => withPromptAdmission(op, async s => {
-      const m = candidates(s).get(id); check(m);
-      await s.inner.setModel(m, { persist: false });
-      check(op.current() && idle(s) && s.inner.model?.provider === m.provider && s.inner.model.id === id);
-    })),
+    setModel: (id, provider, signal) => exclusive(op => {
+      check(providerId(provider) && modelId(id));
+      const runtime = op.source.inner.modelRuntime;
+      return withPromptAdmission(op, async s => {
+        check(s.inner.modelRuntime === runtime);
+        const row = candidates(runtime.getAvailableSnapshot()).pairs.get(`${provider}\0${id}`); check(row);
+        await s.inner.setModel(row.model, { persist: false });
+        check(op.current() && idle(s) && s.inner.modelRuntime === runtime && s.inner.model?.provider === provider && s.inner.model.id === id);
+      });
+    }, false, signal),
     thinkingLevels,
     setThinking: level => exclusive(op => {
       check(thinkingLevels().includes(level)); op.source.inner.setThinkingLevel(level, { persist: false });

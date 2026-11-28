@@ -103,5 +103,8 @@ export async function queueView(createMenu, snapshot, count, ready) {
     storeModelMenuState: noop, sendInteractiveMessage: draw, editInteractiveMessage: (_chat, _message, ...args) => draw(_chat, ...args), answerCallbackQuery: noop });
   if (selected) await menu.handleCallbackQuery({ id: 'render', data: 'queue:pick:1:1', message: { chat: { id: 1 }, message_id: 1 } }, {});
   else await menu.openQueueMenu(1, 1, {});
+  if (snapshot?.session_change_pending === true && view && !view.error) {
+    view.text += '\nA session change or menu action is waiting for Pi to become idle. It is not a queued turn; clearing the queue will not unblock it.';
+  }
   return view;
 }

@@ -49,7 +49,7 @@ test('installed Ferry extension: packaged Server receipts, normal Web tool turn,
   const withBrowser = process.env.FERRY_TEST_BROWSER_MEDIA === '1';
   const browserRoot = withBrowser && await disposable(t,'ferry-media-browser-');
   if (withBrowser) for (const key of ['FERRY_BROWSER_DRIVER','FERRY_CHROMIUM']) assert.ok(isAbsolute(process.env[key] || ''), `missing absolute ${key}`);
-  for (const name of [fixture,'live-pi-web-session-fixture.mjs','packaged-media-model.mjs','packaged-media-voice.mjs']) await copyFile(source(name),join(s.root,name));
+  for (const name of [fixture,'live-pi-web-session-fixture.mjs','packaged-media-model.mjs','packaged-media-voice.mjs','packaged-controls-fixture.mjs']) await copyFile(source(name),join(s.root,name));
   // A separate filesystem fence: Go cannot read the Pi profile; Web cannot read
   // Ferry's database, binary or this checkout (not even the extension source).
   const listener = join(serverRoot,'listener');
@@ -67,10 +67,21 @@ test('installed Ferry extension: packaged Server receipts, normal Web tool turn,
     webChild = child(webArgs(s,join(s.root,fixture),[],[],origin,join(repo,'ferry/pi-extension.mjs'),withBrowser ? 'browser-media' : 'text'),s.workspace,s.env,true);
     // Give the child connected TCP descriptors, never --allow-net. It cannot
     // select an address/port, resolve DNS, spawn tools or ask for a different fd.
-    const brokerErrors = []; let dials = 0, browserResult, browserFailure;
+    const brokerErrors = [], hotChoices = []; let dials = 0, browserResult, browserFailure, pendingStep;
+    const writerStep = async name=>{
+      assert.ok(!pendingStep); const {promise,resolve} = Promise.withResolvers(); pendingStep = {name,resolve};
+      webChild.p.send({event:'web-writer-step',name});
+      const model = await Promise.race([promise,webChild.closed.then(()=>{ throw Error('Web fixture step failed: '+safeLog(webChild.out()).slice(-1900)); })]);
+      if (name==='addModel' || name==='replaceModel') { assert.match(model,/^hot-fixture\/sample-[a-f0-9]{24}$/); hotChoices.push(model); }
+      else assert.equal(model,undefined);
+      return model;
+    };
     webChild.p.on('message',msg=>{
+      if (withBrowser && pendingStep && msg?.event==='web-writer-confirmed' && msg.name===pendingStep.name) {
+        pendingStep.resolve(msg.model); pendingStep=undefined; return;
+      }
       if (withBrowser && !browserResult && msg?.event === 'media-browser-ready' && /^[a-f0-9]{32}$/.test(msg.timeline)) {
-        browserResult = mediaBrowser(origin,msg.timeline,{PATH:'/usr/bin:/bin',HOME:browserRoot,TMPDIR:browserRoot,XDG_CONFIG_HOME:browserRoot,XDG_CACHE_HOME:browserRoot,LANG:'C.UTF-8'},browserRoot).then(()=>{
+        browserResult = mediaBrowser(origin,msg.timeline,{PATH:'/usr/bin:/bin',HOME:browserRoot,TMPDIR:browserRoot,XDG_CONFIG_HOME:browserRoot,XDG_CACHE_HOME:browserRoot,LANG:'C.UTF-8'},browserRoot,writerStep).then(()=>{
           if (webChild.p.connected) webChild.p.send({event:'media-browser-complete'});
         },e=>{browserFailure=e; webChild.p.kill('SIGKILL');}); return;
       }
@@ -84,7 +95,8 @@ test('installed Ferry extension: packaged Server receipts, normal Web tool turn,
     });
     const [code,signal] = await webChild.closed;
     await browserResult; if (browserFailure) throw browserFailure;
-    if (withBrowser && code===0) { assert.ok(browserResult); t.diagnostic('Real Chromium Send: grouped caption + text/PNG/PDF and independent file-only send; actual Pi tool output downloaded. Native /settings → Local speech → enable STT + mirror; random PCM WAV Send, observed transcript in selected stock Pi, exact synthesized answer WAV downloaded. Synthetic speech provider only.'); }
+    if (withBrowser && code===0) { assert.ok(browserResult); t.diagnostic('Real Chromium Send: grouped caption + text/PNG/PDF and independent file-only send; actual Pi tool output downloaded. Native /settings → Local speech → enable STT + mirror; random PCM WAV Send, observed transcript in selected stock Pi, exact synthesized answer WAV downloaded. Synthetic speech provider only.'); t.diagnostic('Chromium phone: provider-qualified same-id switch, explicit shared directory and return switch. Desktop: externally busy queue, read-only model detail, refused writes, exact waiting prompt drained once. No real model endpoints.'); }
+    if (withBrowser && code===0) { assert.equal(new Set(hotChoices).size,2); t.diagnostic(`Same Web runtime: registered and activated ${hotChoices[0]}; withdrew it, refused its stale Activate with ${hotChoices[1]} in its place, then removed the replacement. SDK model-change transcript verified.`); }
     assert.ok(code===0 && signal===null,`Web child failed (${code ?? signal}):\n${safeLog(webChild.out()).slice(-3500)}`);
     assert.deepEqual(brokerErrors,[]); assert.ok(dials>0); assert.doesNotMatch(webChild.out(),/ferry_int_/);
     assert.match(webChild.out(),/^PACKAGED_PI_WEB_OK$/m);

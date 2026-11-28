@@ -5,6 +5,7 @@ import { readFile, writeFile } from 'node:fs/promises';
 import { isAbsolute } from 'node:path';
 import { createRequire } from 'node:module';
 import { voiceBrowser } from './packaged-media-voice.mjs';
+import { controlsBrowser } from './packaged-controls-browser.mjs';
 
 const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Y9ZqUAAAAAASUVORK5CYII=', 'base64');
 // A valid one-page PDF. Include a binary-distinct challenge independent of the text part.
@@ -18,7 +19,7 @@ function document(proof) {
   const xref=data.length; data+=`xref\n0 6\n0000000000 65535 f \n`+offsets.map(n=>`${String(n).padStart(10,'0')} 00000 n \n`).join('');
   return Buffer.from(data+`trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`);
 }
-export async function mediaBrowser(origin, tag, env, scratch) {
+export async function mediaBrowser(origin, tag, env, scratch, writerStep) {
   assert.match(origin,/^http:\/\/127\.0\.0\.1:\d+$/); assert.match(tag,/^[a-f0-9]{32}$/);
   const {chromium}=createRequire(import.meta.url)(process.env.FERRY_BROWSER_DRIVER);
   const proof=randomBytes(12).toString('hex'), pdfProof=randomBytes(12).toString('hex');
@@ -27,12 +28,15 @@ export async function mediaBrowser(origin, tag, env, scratch) {
   try {
     const join=await fetch(origin+'/api/v1/access/join',{method:'POST',redirect:'error',headers:{'Content-Type':'application/json'},body:JSON.stringify({device_name:'Media browser fixture',password:''})});
     assert.equal(join.status,201); const {token}=await join.json();
-    const ctx=await browser.newContext({viewport:{width:390,height:820},isMobile:true,hasTouch:true,serviceWorkers:'block',acceptDownloads:true});
     const external=[], errors=[];
-    await ctx.route(url=>url.origin!==origin && url.protocol!=='blob:' && url.protocol!=='data:',r=>{external.push('non-fixture destination');return r.abort();});
-    await ctx.addInitScript(({origin,token})=>{if(location.origin===origin)localStorage.setItem('ferry_device_token',token);},{origin,token});
-    const p=await ctx.newPage(); p.on('pageerror',()=>errors.push('Web script error')); p.setDefaultTimeout(14000);
-    await p.goto(`${origin}/?timeline=${tag}`); await p.locator('#composer').waitFor();
+    async function openPage(options) {
+      const ctx=await browser.newContext({...options,serviceWorkers:'block',acceptDownloads:true});
+      await ctx.route(url=>url.origin!==origin && url.protocol!=='blob:' && url.protocol!=='data:',r=>{external.push('non-fixture destination');return r.abort();});
+      await ctx.addInitScript(({origin,token})=>{if(location.origin===origin)localStorage.setItem('ferry_device_token',token);},{origin,token});
+      const page=await ctx.newPage(); page.on('pageerror',()=>errors.push('Web script error')); page.setDefaultTimeout(14000);
+      await page.goto(`${origin}/?timeline=${tag}`); await page.locator('#composer').waitFor(); return page;
+    }
+    const p=await openPage({viewport:{width:390,height:820},isMobile:true,hasTouch:true});
     const posts=[]; p.on('request',r=>{if(r.method()==='POST'&&r.url().endsWith('/interactions')) posts.push(r.postDataJSON());});
     const note=`Ferry browser marker: ${proof}\n`, payload=[{name:'note.txt',mimeType:'text/plain',buffer:Buffer.from(note)},
       {name:'image.png',mimeType:'image/png',buffer:png},{name:'leaf.pdf',mimeType:'application/pdf',buffer:document(pdfProof)}];
@@ -47,7 +51,8 @@ export async function mediaBrowser(origin, tag, env, scratch) {
     const [response]=await Promise.all([waitAdmission(),p.locator('#send').click()]); assert.ok(response.ok(),`browser media submission: ${response.status()}`);
     assert.equal(posts.length,1); assert.equal(posts[0].text,caption); assert.equal(posts[0].file_ids.length,3); assert.equal(new Set(posts[0].file_ids).size,3);
     const card=p.locator('#messages .file-card').filter({hasText:'returned.txt'}); await card.waitFor();
-    await p.locator('#turn-check').click(); await p.locator('#turn-status').filter({hasText:'Completed'}).waitFor();
+    await p.locator('#turn-toggle').click(); await p.locator('#turn-check').click();
+    await p.locator('#turn-status').filter({hasText:'Completed'}).waitFor(); await p.locator('#turn-toggle').click();
     if (process.env.FERRY_TEST_MEDIA_SHOT) {
       assert.ok(isAbsolute(process.env.FERRY_TEST_MEDIA_SHOT)); await card.scrollIntoViewIfNeeded();
       await writeFile(process.env.FERRY_TEST_MEDIA_SHOT,await p.screenshot(),{flag:'wx',mode:0o600});
@@ -56,7 +61,7 @@ export async function mediaBrowser(origin, tag, env, scratch) {
     assert.equal(artifact.suggestedFilename(),'returned.txt'); const dest=scratch+'/browser-result.txt'; await artifact.saveAs(dest);
     assert.equal(await readFile(dest,'utf8'),`Received ${proof}\nPDF ${pdfProof}\nPNG ${createHash('sha256').update(png).digest('hex')}\n`);
     // Cross-check the same real browser send against the issuer's server receipt and stored original bytes.
-    const api=async path=>{const r=await fetch(origin+'/api/v1'+path,{redirect:'error',headers:{Authorization:`Bearer ${token}`}});assert.equal(r.status,200);return r;};
+    const api=async (path,status=200)=>{const r=await fetch(origin+'/api/v1'+path,{redirect:'error',headers:{Authorization:`Bearer ${token}`}});assert.equal(r.status,status);return r;};
     const room=`/timelines/${tag}`, {id}=await response.json(); assert.equal((await (await api(room+'/interactions/'+id)).json()).state,'completed');
     const {messages}=await (await api(room+'/messages')).json(); const named=messages.filter(m=>posts[0].file_ids.includes(m.id));
     assert.equal(named.length,3); assert.ok(named.every(m=>!m.agent)); assert.ok(named[0].batch_id && named.every(m=>m.batch_id===named[0].batch_id));
@@ -79,6 +84,7 @@ export async function mediaBrowser(origin, tag, env, scratch) {
     await p.locator('#messages .message-text').filter({hasText:'Follow-up buttons: off.'}).last().waitFor();
     assert.deepEqual(posts.slice(2).map(x=>x.kind),['command','action','action','action']);
     await voiceBrowser({p,keys,posts,ackClick,waitAdmission,api,room,scratch});
+    await controlsBrowser({phone:p,openDesktop:()=>openPage({viewport:{width:1280,height:900}}),api,room,writerStep});
     assert.deepEqual(errors,[]);assert.deepEqual(external,[]);
   } finally {await browser.close();}
 }

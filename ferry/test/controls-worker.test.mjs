@@ -79,6 +79,28 @@ test('source split: model prompt that resembles /pick is always literal; spent/f
   const swapped=menu();id='fixture-b';assert.equal(c.followUp(swapped.prompt),undefined);assert.equal(c.followUp(cmd),undefined);
 });
 
+test('negotiated views remain usable while Pi is busy; no verb substitution or lost exclusive ticket on queue inspection', async()=>{
+  const info={id:'fixture-a',name:'Fixture',provider:'example',model:'fixture',thinking:'off'};
+  let state='busy', writes=0;
+  const pi={state:()=>state, info:()=>info, listModels:()=>['fixture','second'],
+    modelDescriptor:id=>({id,provider:'example',reasoning:false}), setModel:id=>{writes++;info.model=id;}};
+  const c=createControls(pi), base={busy:false,queued:0,viewTickets:true,signal:new AbortController().signal};
+  const cmd=(s,extra)=>c.command(s,{...base,...extra});
+  const button=(v,re)=>{const cell=v.inline_keyboard?.flat().find(b=>re.test(b.text));assert.ok(cell,v.text);return cell.command;};
+  const browse=button(await cmd('/model'),/second/); assert.match(browse,/^\/view /);
+  assert.ok((await cmd(browse.replace('/view','/pick'))).error);
+  const detail=await cmd(browse); assert.ok(!detail.error); assert.ok(!detail.inline_keyboard.flat().some(b=>/activate/i.test(b.text)));
+  assert.equal(writes,0); assert.ok((await cmd(browse)).error);
+  state='idle'; const view=button(await cmd('/model'),/second/);const activate=button(await cmd(view),/activate/i);
+  assert.match(activate,/^\/pick /); assert.ok((await cmd(activate.replace('/pick','/view'))).error);
+  const queue=await cmd('/queue',{queueSnapshot:{page:1,total:0,items:[],session_change_pending:true}});
+  assert.match(queue.text,/Queue is empty/i);assert.match(queue.text,/waiting for Pi to become idle/);
+  assert.ok(!(await cmd(activate)).error); assert.equal(writes,1); assert.ok((await cmd(activate)).error);
+  const legacy=button(await cmd('/model',{viewTickets:false}),/fixture/);assert.match(legacy,/^\/pick /);
+  const wrongFeature=button(await cmd('/model'),/fixture/);assert.ok((await cmd(wrongFeature,{viewTickets:false})).error);
+  assert.equal(controlCommand(wrongFeature),undefined);
+});
+
 test('strict command claims mirror the negotiated wire, no hidden name discovery or command coercion',()=>{
   for(const bad of ['/pick '+key(),'/model@bot',' /stop','/STOP','/stop\n','/queue  clear','/name x\u2028/stop',
     '/sessions 1000','/sessions page 000','/sessions 0','/settings voice','/model local\u00a0id','/name '+'é'.repeat(41)]) assert.equal(controlCommand(bad),undefined,bad);

@@ -13,12 +13,14 @@ function wrapper(id) {
   const header = { type: 'session', id, cwd: workspace };
   const model = { provider: 'actual-provider', id: 'actual-model', reasoning: true, get headers() { return trap(); } };
   const models = [model, { provider: model.provider, id: 'another', reasoning: false },
-    { provider: 'not-allowed', get id() { return trap(); } }];
+    { provider: 'unsafe/provider/../name', get id() { return trap(); } }];
   const sm = { getCwd: () => workspace, getHeader: () => header, getSessionId: () => id, isPersisted: () => true,
     getSessionFile: () => file, getLeafId: () => String(writes.length), getEntries: trap,
     appendMessage: entry => { writes.push(entry); } };
   const inner = { sessionManager: sm, sessionName: 'Public title', sessionId: id, sessionFile: file, model,
-    modelRuntime: { getAvailableSnapshot: () => models, getAuth: trap, checkAuth: trap, refresh: trap }, scopedModels: [],
+    modelRuntime: { getAvailableSnapshot: () => models, async getAvailable(provider, { signal }) {
+      assert.equal(provider,undefined); assert.ok(signal instanceof AbortSignal); signal.throwIfAborted(); return this.getAvailableSnapshot();
+    }, getAuth: trap, checkAuth: trap, refresh: trap }, scopedModels: [],
     thinkingLevel: 'low', getAvailableThinkingLevels: () => inner.model.reasoning ? ['off','low','high'] : ['off'],
     setThinkingLevel(v, opts) { assert.deepEqual(opts, { persist:false }); this.thinkingLevel = v; },
     setModel(m, opts) { assert.deepEqual(opts, { persist:false }); this.model = m; },
@@ -102,23 +104,141 @@ test('replacement cannot inherit authority or expose a successor, even on wrappe
   }
 });
 
-test('controls project only real bounded metadata and select exact configured, same-provider models', async () => {
+test('controls project only real bounded metadata and select the requested SDK model', async () => {
   const {pi,share,log} = fixture(), w = share('public-pi'); pi.attachPublished(w);
   assert.deepEqual(pi.info(),{id:'public-pi',name:'Public title',provider:'actual-provider',model:'actual-model',thinking:'low',persistent:true,
     tokens:123,contextWindow:456,totalTokens:37,userMessages:2,assistantMessages:1});
-  const bad = {provider:'actual-provider',id:'unsafe\n'}, duplicate = {provider:'actual-provider',id:'ambiguous'};
-  w.models.push(bad,duplicate,duplicate); w.models.unshift({provider:'other-provider',id:'another'});
   assert.deepEqual(pi.listModels(),['actual-model','another']); assert.deepEqual(pi.modelDescriptor('another'),{id:'another',provider:'actual-provider',reasoning:false});
-  assert.equal(pi.modelDescriptor('ambiguous'),undefined); await assert.rejects(pi.setModel('ambiguous'));
   assert.deepEqual(pi.thinkingLevels(),['off','low','high']); await pi.setThinking('high'); assert.equal(pi.info().thinking,'high');
-  await assert.rejects(pi.setThinking('supersecret')); w.inner.scopedModels = [{model:w.inner.model}]; await assert.rejects(pi.setModel('another'));
-  w.inner.scopedModels = []; await pi.setModel('another'); assert.equal(pi.info().model,'another');
+  await assert.rejects(pi.setThinking('supersecret'));
+  await pi.setModel('another','actual-provider'); assert.equal(pi.info().model,'another');
   assert.deepEqual(pi.thinkingLevels(),['off']); await pi.rename('  Via SDK  '); assert.deepEqual(w.writes,[{name:'Via SDK'}]);
   assert.ok(log.some(([method]) => method === 'refresh')); await assert.rejects(pi.rename('invisible\u200b'));
   w.inner.sessionName = 'ferry_int_' + 'x'.repeat(43); assert.equal(pi.info().name,'Published session');
   await pi.setArchived(w.sessionId,true); assert.deepEqual(pi.listSessions(),[{id:w.sessionId,name:'Published session',archived:true,busy:false}]);
   await pi.setArchived(w.sessionId,false); assert.equal(pi.listSessions()[0].archived,false);
   pi.close();
+});
+
+test('full selected runtime snapshot across providers and outside cycle scope, including safe nested local IDs', async () => {
+  const {pi,share} = fixture(), w = share('catalogue-pi'), other = share('other-pi');
+  assert.deepEqual(await pi.listModelDescriptors(),[]); pi.attachPublished(w);
+  const local = { provider:'llama-cpp', id:'ggml-org/collection/Qwen2.5-7B.Q4_K_M.gguf', reasoning:true,
+    get baseUrl() { return trap(); }, get headers() { return trap(); }, get name() { return trap(); } };
+  const tagged = { provider:'ollama', id:'family/model:32b', reasoning:'not a boolean' };
+  w.inner.scopedModels = [{model:w.inner.model}];
+  w.models.push(local,tagged,...['unsafe\n','/private/path','namespace/../private','C:/private/model',
+    'https://host.test/model','127.0.0.1:11434/model','host.test:8080/model','ferry_int_'+'x'.repeat(43)].map(id => ({provider:'local',id})));
+  const rows = await pi.listModelDescriptors(); assert.deepEqual(rows,[
+    {provider:'actual-provider',id:'actual-model',reasoning:true},{provider:'actual-provider',id:'another',reasoning:false},
+    {provider:local.provider,id:local.id,reasoning:true},{provider:tagged.provider,id:tagged.id,reasoning:false}]);
+  rows[2].id = 'tampered'; rows.pop(); assert.equal((await pi.listModelDescriptors())[2].id,local.id);
+  w.models.push({provider:'ollama',id:'gemma:3'}); assert.equal(pi.modelDescriptor('gemma:3','ollama')?.id,'gemma:3');
+  await assert.rejects(pi.setModel(local.id)); // Even a currently unique ID cannot stand in for the caller's provider.
+  await pi.setModel(local.id,local.provider); assert.equal(w.inner.model,local);
+  // The SDK (not Ferry) owns registry replacement. The active model is not availability proof.
+  const remaining = [tagged]; w.inner.modelRuntime.getAvailableSnapshot = () => remaining;
+  assert.deepEqual(await pi.listModelDescriptors(),[{provider:tagged.provider,id:tagged.id,reasoning:false}]);
+  assert.equal(pi.modelDescriptor(local.id,local.provider),undefined); await assert.rejects(pi.setModel(local.id,local.provider));
+  await pi.selectSession(other.sessionId); assert.deepEqual(pi.listModels(),['actual-model','another']);
+  await pi.disconnect(); assert.deepEqual(await pi.listModelDescriptors(),[]); pi.close();
+});
+
+test('identity is the exact case-sensitive provider/id pair, never the active provider or first matching row', async () => {
+  const {pi,share} = fixture(), w = share('identity-pi'); pi.attachPublished(w);
+  const a = w.inner.model, b = {provider:'other-provider',id:a.id,reasoning:false}; w.models.push(b);
+  assert.deepEqual((await pi.listModelDescriptors()).filter(row=>row.id === a.id),[
+    {id:a.id,provider:a.provider,reasoning:true},{id:b.id,provider:b.provider,reasoning:false}]);
+  assert.deepEqual(pi.listModels(),['another']); assert.equal(pi.modelDescriptor(a.id),undefined);
+  assert.deepEqual(pi.modelDescriptor(b.id,b.provider),b);
+  for (const provider of [undefined,null,'',b.provider.toUpperCase()]) await assert.rejects(pi.setModel(b.id,provider));
+  assert.equal(w.inner.model,a); await pi.setModel(b.id,b.provider); assert.equal(w.inner.model,b);
+  w.models.push(b,b); // A same-pair collision stays ambiguous even for the active object and on a third occurrence.
+  assert.deepEqual((await pi.listModelDescriptors()).filter(row=>row.id === a.id),[{id:a.id,provider:a.provider,reasoning:true}]);
+  assert.equal(pi.modelDescriptor(b.id,b.provider),undefined); assert.equal(pi.modelDescriptor(b.id),undefined);
+  await assert.rejects(pi.setModel(b.id,b.provider)); await pi.setModel(a.id,a.provider); assert.equal(w.inner.model,a); pi.close();
+});
+
+test('model selection rereads the exact pair under prompt admission; no retarget on registry change', async () => {
+  for (const change of ['moved','ambiguous','updated','runtime','abort']) {
+    const {pi,share} = fixture(), w = share('admission-pi'); pi.attachPublished(w);
+    const original = w.inner.model, choice = pi.modelDescriptor('another'), row = {...choice,reasoning:true};
+    const lock = Promise.withResolvers(); let released = false;
+    w.acquirePromptAdmission = () => lock.promise;
+    const cancel = new AbortController(), selecting = pi.setModel(choice.id,choice.provider,cancel.signal);
+    w.inner.modelRuntime.getAvailableSnapshot = () => change === 'moved' ? [{...row,provider:'other'}] : change === 'ambiguous' ? [row,choice] : [row];
+    if (change === 'runtime') w.inner.modelRuntime = {...w.inner.modelRuntime};
+    if (change === 'abort') cancel.abort();
+    lock.resolve(() => { released = true; });
+    if (change === 'updated') { await selecting; assert.equal(w.inner.model,row); }
+    else { await assert.rejects(selecting); assert.equal(w.inner.model,original); }
+    assert.ok(released); pi.close();
+  }
+});
+
+test('picker asks only the selected runtime for all available models, never substitutes its old snapshot on error', async () => {
+  const {pi,share} = fixture(), w = share('dynamic-pi'), other = share('other-pi'); pi.attachPublished(w);
+  const runtime = w.inner.modelRuntime, local = {provider:'local',id:'hot/model',reasoning:true};
+  let published = w.models, next = [local], calls = 0;
+  other.inner.modelRuntime.getAvailable = trap;
+  runtime.getAvailableSnapshot = () => published;
+  runtime.getAvailable = async (provider, options) => {
+    calls++; assert.equal(provider,undefined); assert.deepEqual(Object.keys(options),['signal']); options.signal.throwIfAborted();
+    if (next instanceof Error) throw next;
+    return published = next;
+  };
+  assert.deepEqual(pi.listModels(),['actual-model','another']); // Legacy synchronous snapshot, not a picker opening.
+  assert.deepEqual(await pi.listModelDescriptors(),[local]); next = [];
+  assert.deepEqual(await pi.listModelDescriptors(),[]);
+  published = [local]; next = Error('private-provider-diagnostic');
+  await assert.rejects(pi.listModelDescriptors(),{ message:'Live Pi operation unavailable or no longer authorized.' });
+  await assert.rejects(pi.listModelDescriptors(AbortSignal.abort())); assert.equal(calls,3); pi.close();
+});
+
+test('availability wait fences selection epoch, runtime, published array and model scope before projecting any row', async () => {
+  for (const fault of ['away-and-back','inner','runtime','array','model','scope','thinking']) {
+    const {pi,share,live} = fixture(), w = share('waiting-pi'), other = share('other-pi'); pi.attachPublished(w);
+    const wait = Promise.withResolvers(), runtime = w.inner.modelRuntime;
+    let projections = 0;
+    const rows = [{get provider() { projections++; return 'must-not-read'; }}]; let published = rows;
+    runtime.getAvailableSnapshot = () => published; runtime.getAvailable = () => wait.promise;
+    const failed = assert.rejects(pi.listModelDescriptors(), /unavailable/);
+    if (fault === 'away-and-back') { await pi.selectSession(other.sessionId); await pi.selectSession(w.sessionId); await failed; }
+    if (fault === 'inner') live.set(w.sessionId,new Proxy({},{get:trap}));
+    if (fault === 'runtime') w.inner.modelRuntime = new Proxy({},{get:trap});
+    if (fault === 'array') published = [];
+    if (fault === 'model') w.inner.model = {...w.models[1]};
+    if (fault === 'scope') w.inner.scopedModels = [];
+    if (fault === 'thinking') w.inner.thinkingLevel = 'off';
+    wait.resolve(rows); await failed; assert.equal(projections,0); pi.close();
+  }
+});
+
+test('availability reads stop on caller abort, timeout, supersession or close even if a provider ignores the signal', async t => {
+  t.mock.timers.enable({apis:['setTimeout']});
+  for (const stop of ['abort','timeout','new-read','close']) {
+    const {pi,share} = fixture(), w = share('blocked-pi'); pi.attachPublished(w);
+    const wait = Promise.withResolvers(), caller = new AbortController(), runtime = w.inner.modelRuntime; let sdkSignal;
+    runtime.getAvailable = (_provider, {signal}) => { sdkSignal = signal; return wait.promise; };
+    const failed = assert.rejects(pi.listModelDescriptors(caller.signal), /unavailable/);
+    if (stop === 'abort') caller.abort();
+    if (stop === 'timeout') t.mock.timers.tick(5000);
+    if (stop === 'close') pi.close();
+    if (stop === 'new-read') {
+      runtime.getAvailable = async () => w.models;
+      assert.equal((await pi.listModelDescriptors()).length,2);
+    }
+    assert.ok(sdkSignal.aborted); await failed; // No dependency on settlement of wait.promise.
+    wait.reject(Error('late provider failure')); await tick(); pi.close();
+  }
+});
+
+test('catalogue has no 128-row cutoff and a late local model remains selectable', async () => {
+  const {pi,share} = fixture(), w = share('large-catalogue'); pi.attachPublished(w);
+  const models = Array.from({length:300},(_,i) => ({provider:`provider-${i%3}`,id:`model-${i}`,reasoning:false}));
+  w.inner.modelRuntime.getAvailableSnapshot = () => models;
+  assert.deepEqual(await pi.listModelDescriptors(),models); assert.deepEqual(pi.listModels(),models.map(m=>m.id));
+  const last = models.at(-1); await pi.setModel(last.id,last.provider); assert.equal(w.inner.model,last); pi.close();
 });
 
 test('stock live compaction directs the operator to Pi locally, without issuing or claiming native work', async () => {

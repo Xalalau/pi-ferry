@@ -99,7 +99,7 @@ export async function runWorker({ transport, pi, signal, interval = 500, respect
           // Retain the full waiting count even when every item is marked Skip.
           const queued = claim.queue_count, ready = claim.queue_ready_count;
           if (ready !== undefined && (!Number.isSafeInteger(ready) || ready < 0 || ready > queued)) throw Error('Invalid runnable count.');
-          orderedReply(fence, () => controls.command(job.text, { busy: !!turn, queued, ready, mediaVersion:media ? 1 : undefined,
+          orderedReply(fence, () => controls.command(job.text, { busy: !!turn, queued, ready, viewTickets: claim.view_tickets === true, mediaVersion:media ? 1 : undefined,
             queueSnapshot: job.text === '/queue' ? claim.queue_snapshot : undefined, cleared: claim.cleared_count, signal: live, interrupt }), releaseControl);
         } else {
           if (busy || active) throw Error('Overlapping prompt claim refused.');

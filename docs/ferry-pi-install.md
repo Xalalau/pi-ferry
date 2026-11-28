@@ -10,23 +10,23 @@
 OUT="$HOME/.local/share/pi-packages"   # an absolute, permanent location on this host
 mkdir -p -m 700 -- "$OUT"
 node integrations/pi-ferry/package.mjs --output-dir "$OUT"
-PKG="$OUT/pi-ferry-1.1.1"
+PKG="$OUT/pi-ferry-1.1.2"
 ```
 
-The folder has its own `package.json` (`pi-ferry@1.1.1`, `pi.extensions: ["./index.ts"]`), [operator README](../integrations/pi-ferry/PACKAGE.md), and the same allowlisted live runtime and notices as the sibling snapshot. Only the reviewed TypeBox ESM subtree ships under `runtime/node_modules/`; no checkout, SDK, model, credentials or Telegram installation is required to distribute it. The repository's `@llblab/pi-telegram` manifest, default entry and public exports are separate. This is a Pi **extension** package, not the isolated model worker. No npm registry release.
+The folder has its own `package.json` (`pi-ferry@1.1.2`, `pi.extensions: ["./index.ts"]`), [operator README](../integrations/pi-ferry/PACKAGE.md), and the same allowlisted live runtime and notices as the sibling snapshot. Only the reviewed TypeBox ESM subtree ships under `runtime/node_modules/`; no checkout, SDK, model, credentials or Telegram installation is required to distribute it. The repository's `@llblab/pi-telegram` manifest, default entry and public exports are separate. This is a Pi **extension** package, not the isolated model worker. No npm registry release.
 
 **Optional archive for transfer.** Run `npm pack` only in the **generated directory**, not at the repo root. Use a fresh archive destination, and retain/communicate the SHA-256 through a trusted channel. For example:
 
 ```sh
 (cd "$PKG" && npm pack --offline --ignore-scripts --no-update-notifier --pack-destination "$OUT")
-sha256sum "$OUT/pi-ferry-1.1.1.tgz"
+sha256sum "$OUT/pi-ferry-1.1.2.tgz"
 ```
 
 On the receiving host verify that checksum and extract the trusted archive into a **new** directory. Pi's documented local source is a path, **not** an archive installer: tested with stock Pi 1.6.0, `pi install /abs/file.tgz` records the file but loading fails with `Unknown file extension ".tgz"`. A `pi list` entry alone is not proof of loading.
 
 ```sh
-PKG="$HOME/.local/share/pi-packages/pi-ferry-1.1.1"
-( set -eu; umask 077; mkdir -p -- "$(dirname "$PKG")"; mkdir -- "$PKG"; tar -xzf /absolute/path/to/pi-ferry-1.1.1.tgz -C "$PKG" --strip-components=1 )
+PKG="$HOME/.local/share/pi-packages/pi-ferry-1.1.2"
+( set -eu; umask 077; mkdir -p -- "$(dirname "$PKG")"; mkdir -- "$PKG"; tar -xzf /absolute/path/to/pi-ferry-1.1.2.tgz -C "$PKG" --strip-components=1 )
 ```
 
 **Register deliberately.** As the Pi Web account, select the intended profile (set `PI_CODING_AGENT_DIR` to its canonical absolute agent directory if nondefault). Before installing, review `pi list`, personal/project `extensions/`, configured extension paths and launch flags for an existing Ferry copy. Stop on ambiguity. For an existing sibling, disconnect and follow its pinned `check`/`remove` procedure below before switching; don't unregister Telegram. Run these commands only when ready:
