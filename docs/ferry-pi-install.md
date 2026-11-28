@@ -10,23 +10,23 @@
 OUT="$HOME/.local/share/pi-packages"   # an absolute, permanent location on this host
 mkdir -p -m 700 -- "$OUT"
 node integrations/pi-ferry/package.mjs --output-dir "$OUT"
-PKG="$OUT/pi-ferry-1.1.3"
+PKG="$OUT/pi-ferry-1.2.0"
 ```
 
-The folder has its own `package.json` (`pi-ferry@1.1.3`, `pi.extensions: ["./index.ts"]`), [operator README](../integrations/pi-ferry/PACKAGE.md), and the same allowlisted live runtime and notices as the sibling snapshot. Only the reviewed TypeBox ESM subtree ships under `runtime/node_modules/`; no checkout, SDK, model, credentials or Telegram installation is required to distribute it. The repository's `@llblab/pi-telegram` manifest, default entry and public exports are separate. This is a Pi **extension** package, not the isolated model worker. No npm registry release.
+The folder has its own `package.json` (`pi-ferry@1.2.0`, `pi.extensions: ["./index.ts"]`), [operator README](../integrations/pi-ferry/PACKAGE.md), and the same allowlisted live runtime and notices as the sibling snapshot. Only the reviewed TypeBox ESM subtree ships under `runtime/node_modules/`; no checkout, SDK, model, credentials or Telegram installation is required to distribute it. The repository's `@llblab/pi-telegram` manifest, default entry and public exports are separate. This is a Pi **extension** package, not the isolated model worker. No npm registry release.
 
 **Optional archive for transfer.** Run `npm pack` only in the **generated directory**, not at the repo root. Use a fresh archive destination, and retain/communicate the SHA-256 through a trusted channel. For example:
 
 ```sh
 (cd "$PKG" && npm pack --offline --ignore-scripts --no-update-notifier --pack-destination "$OUT")
-sha256sum "$OUT/pi-ferry-1.1.3.tgz"
+sha256sum "$OUT/pi-ferry-1.2.0.tgz"
 ```
 
 On the receiving host verify that checksum and extract the trusted archive into a **new** directory. Pi's documented local source is a path, **not** an archive installer: tested with stock Pi 1.6.0, `pi install /abs/file.tgz` records the file but loading fails with `Unknown file extension ".tgz"`. A `pi list` entry alone is not proof of loading.
 
 ```sh
-PKG="$HOME/.local/share/pi-packages/pi-ferry-1.1.3"
-( set -eu; umask 077; mkdir -p -- "$(dirname "$PKG")"; mkdir -- "$PKG"; tar -xzf /absolute/path/to/pi-ferry-1.1.3.tgz -C "$PKG" --strip-components=1 )
+PKG="$HOME/.local/share/pi-packages/pi-ferry-1.2.0"
+( set -eu; umask 077; mkdir -p -- "$(dirname "$PKG")"; mkdir -- "$PKG"; tar -xzf /absolute/path/to/pi-ferry-1.2.0.tgz -C "$PKG" --strip-components=1 )
 ```
 
 **Register deliberately.** As the Pi Web account, select the intended profile (set `PI_CODING_AGENT_DIR` to its canonical absolute agent directory if nondefault). Before installing, review `pi list`, personal/project `extensions/`, configured extension paths and launch flags for an existing Ferry copy. Stop on ambiguity. For an existing sibling, disconnect and follow its pinned `check`/`remove` procedure below before switching; don't unregister Telegram. Run these commands only when ready:
@@ -94,7 +94,9 @@ node "$INSTALLER" check   --agent-dir "$AGENT_DIR" --expect "$PIN" "${GROUP[@]}"
 
 **Discovery:** stock Pi scans one level under `extensions/` for `.ts`/`.js` files, directories with `index.ts`/`index.js`, or manifests declaring `pi.extensions`. A bare directory `index.mjs` is **not** auto-discovered. Our `index.ts` uses native Node `createRequire(import.meta.url)` on just `./runtime/ferry/pi-extension.mjs`, then calls its default factory. There is no checkout link, package-root fallback, or second SDK. There is no change to an already running Pi by the installer itself. Schedule loading separately; a fresh process avoids stale native module caches after an upgrade. Other separately configured extensions, including Telegram, keep their normal discovery/lifecycle.
 
-**Credentials and consent are separate.** Only on a supported Pi Web instance, invoke `/ferry-connect` deliberately. Provide an explicit **file path**, not a token, to the extension's private token-file prompt. Use Ferry's show-once **AI token**; a Read only/Read and write API token is not a substitute. Keep it outside this install, the checkout, the shared profile and Telegram state (e.g. `$HOME/.ferry-pi-private/bridge.token` under a safe home). Use a separate canonical owner-only directory `0700`, single-link regular file `0600` or `0400`, and trusted non-writable ancestors; see the [private token-file instructions](../README.md#2-save-the-token-privately-on-the-connector-host). `--trust-profile-group` **does not** weaken the token reader. Don't put the value in an argument, environment variable, Pi command, log or receipt. Discovery/`/ferry-status` requires no token. Choosing to share an existing Pi session exposes its context and authorized tools to Ferry participants; a successful install or command registration does not establish Web compatibility or permission to share.
+**Credentials and consent are separate.** Only on a supported Pi Web instance, invoke `/ferry-connect` deliberately. Provide an explicit **file path**, not a token, to the extension's private token-file prompt. Use Ferry's show-once **AI token**; a Read only/Read and write API token is not a substitute. Keep it outside this install, the checkout, the shared profile and Telegram state (e.g. `$HOME/.ferry-pi-private/bridge.token` under a safe home). Use a separate canonical owner-only directory `0700`, single-link regular file `0600` or `0400`, and trusted non-writable ancestors; see the [private token-file instructions](../README.md#2-save-the-token-privately-on-the-connector-host). `--trust-profile-group` **does not** weaken the token reader. Don't put the value in an argument, environment variable, Pi command, log or receipt.
+
+**Token storage.** The private token file is read once, at a `/ferry-connect` without a saved connection. After Ferry confirms that registration, the extension saves the origin and token as `<agent-dir>/pi-ferry-connection.json` (`PI_CODING_AGENT_DIR`, default `~/.pi/agent`): one strict JSON object (`format`, `origin`, `token`), mode `0600`, owned by the Pi account, written atomically through an exclusive temporary file in the same directory. A later `/ferry-connect` uses it without the origin and token-path prompts and still asks for consent. This copy lives in the profile, so it survives a recreated Docker container whose home (and default token file) does not. The reader accepts a real, non-world-writable profile directory owned by the Pi account or root, including a group-writable Docker profile: anyone who can write the profile can already replace this extension. It refuses a symlink, a hard-linked file, another owner, any mode other than `0600` or unexpected content; it then warns once and falls back to the prompts, and a successful connection replaces the file. `/ferry-forget` deletes only that file, after confirmation; it neither disconnects a running activation nor revokes the token in Ferry. Back up or share the profile accordingly. Discovery/`/ferry-status` requires no token. Choosing to share an existing Pi session exposes its context and authorized tools to Ferry participants; a successful install or command registration does not establish Web compatibility or permission to share.
 
 ### While connected
 
@@ -117,13 +119,13 @@ node "$INSTALLER" check  --agent-dir "$AGENT_DIR" --expect "$PIN" "${GROUP[@]}"
 node "$INSTALLER" remove --agent-dir "$AGENT_DIR" --expect "$PIN" "${GROUP[@]}"
 ```
 
-`remove` verifies the **entire** sibling before unlinking any file. Missing, modified, symlinked, multiply linked or unknown files/directories cause refusal; a fresh `inspect` is not a way to bless local edits. Only exact receipt files and their empty directories are removed. No recursive removal of an agent directory, extension parent or sibling. Tokens, settings, Telegram state and independent sessions are not installer-owned. `check` and `remove` need a trusted copy of this installer, not the original source path or a rebuilt runtime. For an upgrade, remove the old unmodified snapshot with its old pin, then inspect and install the new revision with its new pin.
+`remove` verifies the **entire** sibling before unlinking any file. Missing, modified, symlinked, multiply linked or unknown files/directories cause refusal; a fresh `inspect` is not a way to bless local edits. Only exact receipt files and their empty directories are removed. No recursive removal of an agent directory, extension parent or sibling. Tokens, the saved Ferry connection, settings, Telegram state and independent sessions are not installer-owned. `check` and `remove` need a trusted copy of this installer, not the original source path or a rebuilt runtime. For an upgrade, remove the old unmodified snapshot with its old pin, then inspect and install the new revision with its new pin.
 
 ## What the digest covers (and does not)
 
 `sha256` is SHA-256 of the exact UTF-8 `ferry-install.json` bytes: versioned format and sorted `[relativePath, SHA-256(file bytes)]` pairs, serialized as compact JSON plus LF. The receipt isn't recursively in its own inventory. [`install.mjs`](../integrations/pi-ferry/install.mjs) is the explicit source allowlist. The snapshot includes:
 
-- The Pi `index.ts`, live Ferry factory, turn/session, transport, worker, control and view modules; five `host/` adapters; transitive compiled `dist/lib/` helpers; MIT license and connector notice.
+- The Pi `index.ts`, live Ferry factory, turn/session, saved-connection, transport, worker, control and view modules; five `host/` adapters; transitive compiled `dist/lib/` helpers; MIT license and connector notice.
 - The ESM-only tree and license of `@sinclair/typebox` 0.34.49, needed by helper imports, checked against the installer's pinned subtree hash. Only that dependency is copied, with a private ESM export manifest. No copied Pi SDK, Web package, npm executable, broad `node_modules/`, native addon, Telegram service/entrypoint, skills, profile data or token. This is a **live-extension** runtime, not a standalone CLI or a Telegram distribution.
 
 Some compiled helper modules have Telegram names because Ferry reuses their logic; no installed Telegram extension, patch, configuration or state is an input. Optional branches for starting the Telegram service or an isolated SDK worker are not furnished with their entrypoints/dependencies.

@@ -13,6 +13,9 @@ const routingNote = '[Ferry turn context] The message above came from the shared
 const voiceNote = 'A local speech provider is enabled for this Ferry prompt. To request audio of your visible final text, append <!-- ferry_voice --> on its own final line. Never claim audio was delivered, execute a voice command or contact another service.';
 const outputNote = 'For files requested in THIS reply, write direct children of the private directory below, then call ferry_attach({paths:[absolute paths in order]}). A filename or text marker does not send bytes.\n[ferry_output_directory]\n';
 const info = (ctx, text, level = 'info') => ctx.ui.notify(text, level);
+const savedNote = 'Saved connection. To change the Ferry server or AI token, run /ferry-forget, then /ferry-connect again.';
+const unusableNotice = 'The saved Ferry connection in this Pi profile is unusable and was ignored. Enter the Ferry server and token file again; a successful connection replaces it, or /ferry-forget removes it.';
+const lanNotice = 'Unencrypted private network: the AI token and messages are visible to anyone able to intercept this connection. Prefer HTTPS.';
 const defaultPorts = {
   async web() { return (await import('./live-pi-web.mjs')).pinnedLivePiWeb(); },
   async session(options) {
@@ -20,6 +23,7 @@ const defaultPorts = {
     return createLivePiSession({ ...options, runTurn: runLivePiTurn });
   },
   network: () => import('./live-transport.mjs'), token: readBridgeToken,
+  async saved() { return (await import('./live-connection.mjs')).savedConnection(); },
   async worker(options) { return (await import('./worker.mjs')).runWorker(options); },
 };
 function exact(web, ctx) {
@@ -53,7 +57,7 @@ export function registerFerryExtension(pi, ports = defaultPorts, host = globalTh
     const a = { owner: generation, ownerManager: ctx.sessionManager, controller: new AbortController(), status: 'setting up', withdrawing: new WeakSet() };
     host[service] = a;
     const live = () => current() && host[service] === a && !a.controller.signal.aborted;
-    let stage = 'Pi Web compatibility';
+    let stage = 'Pi Web compatibility', remembered;
     const dispose = () => { if (host[service] === a) delete host[service]; };
     try {
       a.web = await ports.web(); if (!live()) return;
@@ -61,19 +65,32 @@ export function registerFerryExtension(pi, ports = defaultPorts, host = globalTh
       const inner = w.inner, same = () => live() && exact(a.web, ctx) === w && w.inner === inner;
       stage = 'Ferry Server origin';
       const net = await ports.network(); if (!live()) return;
-      const address = await ctx.ui.input('Ferry Server origin (Enter for loopback)', defaultOrigin);
-      if (address === undefined || !live()) return;
-      const origin = net.ferryOrigin(address.trim() || defaultOrigin);
+      // A connection saved by an earlier confirmed registration replaces both
+      // prompts, never the consent dialog. Anything unusable falls back to them.
+      const store = await ports.saved(); if (!live()) return;
+      const saved = await store.read(); if (!live()) return;
+      let origin, token;
+      if (saved.status === 'saved') { try { if (net.ferryOrigin(saved.origin) === saved.origin) remembered = saved; } catch { /* unusable */ } }
+      if (!remembered && saved.status !== 'none') info(ctx, unusableNotice, 'warning');
+      if (remembered) origin = remembered.origin;
+      else {
+        const address = await ctx.ui.input('Ferry Server origin (Enter for loopback)', defaultOrigin);
+        if (address === undefined || !live()) return;
+        origin = net.ferryOrigin(address.trim() || defaultOrigin);
+      }
       const { protocol, hostname } = new URL(origin);
       const plainLAN = protocol === 'http:' && !hostname.startsWith('127.') && hostname !== '[::1]';
-      const yes = await ctx.ui.confirm('Give Ferry access to this Pi session?', `${origin}\n\n${warning}${plainLAN ? '\n\nUnencrypted private network: the AI token and messages are visible to anyone able to intercept this connection. Prefer HTTPS.' : ''}`);
+      const yes = await ctx.ui.confirm('Give Ferry access to this Pi session?', `${origin}\n\n${remembered ? savedNote + '\n\n' : ''}${warning}${plainLAN ? '\n\n' + lanNotice : ''}`);
       if (!yes || !same()) return;
-      stage = 'private AI token file';
-      const defaultFile = join(homedir(), '.ferry-pi-private', 'bridge.token');
-      const path = await ctx.ui.input('Path to the private AI token FILE, not the token (Enter for default)', defaultFile);
-      if (path === undefined || !same()) return;
-      const token = await ports.token(path.trim() || defaultFile);
-      if (!same()) return;
+      if (remembered) token = remembered.token;
+      else {
+        stage = 'private AI token file';
+        const defaultFile = join(homedir(), '.ferry-pi-private', 'bridge.token');
+        const path = await ctx.ui.input('Path to the private AI token FILE, not the token (Enter for default)', defaultFile);
+        if (path === undefined || !same()) return;
+        token = await ports.token(path.trim() || defaultFile);
+        if (!same()) return;
+      }
       stage = 'Pi session publication';
       a.pi = await ports.session({ ...a.web, workspace: w.cwd });
       if (!same()) return;
@@ -105,9 +122,20 @@ export function registerFerryExtension(pi, ports = defaultPorts, host = globalTh
         });
       void a.done.catch(() => {});
       await ready.promise;
-      if (same() && a.pi.publication(w) === 'selected') { ctx.ui.setStatus?.('ferry', 'Ferry: connected'); info(ctx, 'Connected. Open Agent in Ferry and send a message to this Pi session.'); }
+      // Persist only what a confirmed registration just used, and only when it changed.
+      // A failed save never affects the running connection.
+      let note = '', unsaved = false;
+      if (current() && (remembered?.origin !== origin || remembered?.token !== token)) {
+        try { await store.save(origin, token); note = ' Saved this Ferry server and AI token in this Pi profile for the next /ferry-connect; /ferry-forget removes them.'; }
+        catch { unsaved = true; }
+      }
+      if (same() && a.pi.publication(w) === 'selected') { ctx.ui.setStatus?.('ferry', 'Ferry: connected'); info(ctx, 'Connected. Open Agent in Ferry and send a message to this Pi session.' + note); }
+      else if (note && current()) info(ctx, note.trim());
+      if (unsaved && current()) info(ctx, 'Connected, but the Ferry server and AI token could not be saved in this Pi profile. The next /ferry-connect will ask for them again.', 'warning');
     } catch { if (current()) info(ctx, stage === 'Pi Web compatibility'
       ? 'Ferry could not connect (Pi Web compatibility). Could not bind this session to a single supported Pi Web runtime. No AI token was read or sent.'
+      : remembered && stage === 'AI token registration'
+      ? 'Ferry could not connect (AI token registration) with the saved connection. If the AI token was regenerated or the Ferry server moved, run /ferry-forget, then /ferry-connect again.'
       : `Ferry could not connect (${stage}). Verify the Ferry address, AI token and file permissions. No automatic retry.`, 'error'); }
     finally { if (!a.done) { try { await a.pi?.close(); } finally { dispose(); } } }
   });
@@ -118,6 +146,18 @@ export function registerFerryExtension(pi, ports = defaultPorts, host = globalTh
     const state = a.pi.publication(exact(a.web, ctx));
     const description = state === 'selected' ? 'shared and selected' : state === 'shared' ? 'shared but not selected' : 'not shared';
     info(ctx, `Ferry: connected. This session is ${description}. Telegram is managed separately.`);
+  });
+  command('ferry-forget', 'Forget the saved Ferry server and AI token; a running connection stays up', async (ctx, current) => {
+    const store = await ports.saved(), saved = await store.read();
+    if (!current()) return;
+    if (saved.status === 'none') return info(ctx, 'No Ferry connection is saved in this Pi profile. Nothing was removed.');
+    const what = saved.status === 'saved' ? saved.origin : 'Unusable saved connection';
+    if (!await ctx.ui.confirm('Forget the saved Ferry connection?', `${what}\n\nRemove the saved Ferry server and AI token from this Pi profile. The next /ferry-connect asks for the server and token file again. This does not disconnect a running Ferry connection (use /ferry-disconnect) and does not revoke the AI token in Ferry.`)) return;
+    if (!current()) return;
+    let removed;
+    try { removed = await store.forget(); }
+    catch { return info(ctx, `Could not remove the saved Ferry connection. Remove ${store.path} manually.`, 'error'); }
+    info(ctx, removed ? 'Saved Ferry connection removed. Any running Ferry connection is unchanged.' : 'No Ferry connection is saved in this Pi profile. Nothing was removed.');
   });
   command('ferry-share', 'Offer this session in Ferry; use /ferry-share templates to manage optional template sharing', async (ctx, current, templates) => {
     const a = host[service]; if (!connected(a)) return info(ctx, 'Use /ferry-connect in the first Pi Web session.');

@@ -14,7 +14,7 @@ const optionalStat = path => lstatSync(path, { throwIfNoEntry: false });
 
 // Live Pi Web adapter only. Deliberately omit CLI, isolated provider, Web
 // service/Telegram entrypoints, config, native binaries, and the root manifest.
-const ferry = `controls live-pi-session live-pi-turn live-pi-web live-templates live-transport local media media-stage media-tool pi-extension queue-controls views voice voice-provider voice-settings web-host worker`;
+const ferry = `controls live-connection live-pi-session live-pi-turn live-pi-web live-templates live-transport local media media-stage media-tool pi-extension queue-controls views voice voice-provider voice-settings web-host worker`;
 const host = `core navigation owner-controls pi-web web-directory`;
 const helpers = `bus-transport channel-posts commands config delivery generative-apps journal keyboard locks loop-lag machine media menu-model menu-queue menu-settings menu-status menu-thinking model outbound-attachments outbound-buttons outbound-markup paths pi polling process-identity prompts queue rendering replies sections status target telegram-api time-injection turns updates voice wire workspace-admission`;
 const box = 'node_modules/@sinclair/typebox';

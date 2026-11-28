@@ -3,13 +3,21 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { registerFerryExtension } from '../pi-extension.mjs';
 import { createLivePiSession } from '../live-pi-session.mjs';
+import { savedConnection } from '../live-connection.mjs';
+import { chmod, mkdtemp, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 
 const gen = 'a'.repeat(32);
+// Default: nothing saved and saves recorded, so earlier lifecycle tests keep their prompts.
+const memoryStore = (saves = []) => ({ path: '/fixture/agent/pi-ferry-connection.json', saves,
+  read: async () => ({ status: 'none' }), async save(origin, token) { saves.push([origin, token]); }, forget: async () => false });
 function fixture() {
   const host = {}, wrappers = new Map(), log = []; let signal, pi, claims = 0;
   const web = { findLive: id => wrappers.get(id) };
+  const store = memoryStore();
   const ports = {
-    web: async () => web,
+    web: async () => web, saved: async () => store,
     network: async () => ({ ferryOrigin: String, liveBridgeTransport: origin => ({
       async claim() { claims++; log.push('claim:' + origin); return { generation: gen, job: null, queue_count: 0 }; }, result: assert.fail,
     }) }),
@@ -45,12 +53,12 @@ function fixture() {
     const call = async (cmd, args='') => { await commands.get(cmd).handler(args,ctx); return notices.at(-1); };
     return { commands, tools, ctx, notices, checks, statuses, w, run, call, event: k => events.get(k)({},ctx), hook: (k,e) => events.get(k)(e,ctx) };
   }
-  return { add, wrappers, log, ports, get pi() { return pi; }, get signal() { return signal; }, get claims() { return claims; } };
+  return { add, wrappers, log, ports, store, get pi() { return pi; }, get signal() { return signal; }, get claims() { return claims; } };
 }
 
 test('Ferry registers its own commands and one guarded artifact tool; cancellation, pasted arguments and non-Web contexts never read the credential', async () => {
   const f = fixture(), p = f.add('first-fixture', false);
-  assert.deepEqual([...p.commands.keys()].sort(), ['ferry-connect','ferry-disconnect','ferry-share','ferry-status','ferry-unshare']); assert.deepEqual(f.log, []);
+  assert.deepEqual([...p.commands.keys()].sort(), ['ferry-connect','ferry-disconnect','ferry-forget','ferry-share','ferry-status','ferry-unshare']); assert.deepEqual(f.log, []);
   assert.deepEqual([...p.tools.keys()], ['ferry_attach']);
   const tool = p.tools.get('ferry_attach');
   assert.deepEqual(tool.prepareLoadout(), {hiddenDeclarations:['ferry_attach']});
@@ -224,4 +232,83 @@ test('changed owner during confirmation never publishes or reads the token; fail
   f.ports.network = async () => ({ ferryOrigin: String, liveBridgeTransport: () => ({ claim: async () => ({ job: { text:'unexpected' }, generation:gen,queue_count:0 }) }) });
   assert.match(await p.call('ferry-connect'),/could not connect.*registration/i); assert.equal(f.pi.listSessions().length,0);
   assert.match(await p.call('ferry-status'),/disconnected/);
+});
+
+// Saved connection, end to end through the commands with the real store in a disposable profile.
+const savedToken = 'ferry_int_' + 'S'.repeat(43), lan = 'http://192.168.1.5:42817';
+async function savedFixture(t) {
+  const dir = await mkdtemp(join(await realpath(tmpdir()), 'ferry-saved-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const f = fixture(), store = savedConnection(dir), a = f.add('first-fixture'), prompts = [];
+  f.ports.saved = async () => store;
+  f.ports.token = async path => { f.log.push(`token:${path}`); return savedToken; };
+  const input = a.ctx.ui.input; a.ctx.ui.input = async (label, value) => { prompts.push(label); return input(label, value); };
+  return { f, a, store, prompts, file: join(dir, 'pi-ferry-connection.json') };
+}
+
+test('a confirmed registration saves the server and token once; the next connect asks only for consent', async t => {
+  const { f, a, store, prompts, file } = await savedFixture(t);
+  assert.match(await a.call('ferry-connect'), /^Connected\..*Saved this Ferry server and AI token in this Pi profile.*\/ferry-forget removes them\.$/);
+  assert.equal(prompts.length, 2);
+  const saved = await stat(file); assert.equal(saved.mode & 0o7777, 0o600); assert.equal(saved.uid, process.geteuid());
+  assert.equal(await readFile(file, 'utf8'), JSON.stringify({ format: 'pi-ferry-connection-v1', origin: lan, token: savedToken }) + '\n');
+  await a.call('ferry-disconnect');
+  prompts.length = 0; a.checks.length = 0;
+  assert.equal(await a.call('ferry-connect'), 'Connected. Open Agent in Ferry and send a message to this Pi session.');
+  assert.deepEqual(prompts, [], 'no origin or token-path prompt'); assert.equal(a.checks.length, 1);
+  assert.match(a.checks[0], /^Give Ferry access to this Pi session\? http:\/\/192\.168\.1\.5:42817\n\nSaved connection\. To change the Ferry server or AI token, run \/ferry-forget/);
+  assert.match(a.checks[0], /tools and permissions/); assert.match(a.checks[0], /Unencrypted private network/);
+  assert.equal((await stat(file)).ino, saved.ino, 'unchanged data is not rewritten');
+  assert.deepEqual(f.log.filter(e => e.startsWith('token:')), ['token:/private/token.file']);
+  assert.deepEqual(f.log.filter(e => e.startsWith('claim:')), [`claim:${lan}`, `claim:${lan}`]);
+  await a.call('ferry-disconnect');
+  // Declining the single dialog shares nothing and sends nothing.
+  a.ctx.ui.confirm = async () => false; await a.call('ferry-connect');
+  assert.equal(f.claims, 2); assert.match(await a.call('ferry-status'), /disconnected/); assert.equal((await store.read()).status, 'saved');
+});
+
+test('registration failure saves nothing; with a saved connection it points to /ferry-forget and keeps the file', async t => {
+  const { f, a, store, file } = await savedFixture(t);
+  f.ports.network = async () => ({ ferryOrigin: String, liveBridgeTransport: () => ({ claim: async () => { throw Error('HTTP 401 private'); }, result: assert.fail }) });
+  const first = await a.call('ferry-connect');
+  assert.match(first, /could not connect \(AI token registration\)/); assert.doesNotMatch(first, /ferry-forget|private/);
+  assert.deepEqual(await store.read(), { status: 'none' });
+  await store.save(lan, savedToken); const before = await readFile(file);
+  assert.match(await a.call('ferry-connect'), /AI token registration\) with the saved connection\. If the AI token was regenerated or the Ferry server moved, run \/ferry-forget, then \/ferry-connect again\./);
+  assert.deepEqual(await readFile(file), before); assert.match(await a.call('ferry-status'), /disconnected/);
+});
+
+test('an unusable saved file warns once, falls back to both prompts and is replaced only after confirmed registration', async t => {
+  for (const damage of [file => chmod(file, 0o644), file => writeFile(file, '{"format":"pi-ferry-connection-v1"}\n')]) {
+    const { a, store, prompts, file } = await savedFixture(t);
+    await store.save(lan, savedToken); await damage(file);
+    const notices = a.notices.length;
+    assert.match(await a.call('ferry-connect'), /^Connected\..*Saved this Ferry server/);
+    assert.deepEqual(a.notices.slice(notices).filter(n => /unusable/.test(n)).length, 1); assert.equal(prompts.length, 2);
+    assert.equal((await stat(file)).mode & 0o7777, 0o600); assert.equal((await store.read()).status, 'saved');
+    await a.call('ferry-disconnect');
+  }
+});
+
+test('a failed save keeps the live connection and says so', async t => {
+  const { f, a, store } = await savedFixture(t);
+  f.ports.saved = async () => ({ ...store, save: async () => { throw Error('disk full'); } });
+  await a.call('ferry-connect');
+  assert.match(a.notices.at(-2), /^Connected\. Open Agent/); assert.match(a.notices.at(-1), /could not be saved.*ask for them again/);
+  assert.match(await a.call('ferry-status'), /connected.*shared and selected/); await a.call('ferry-disconnect');
+});
+
+test('/ferry-forget removes only the saved file after confirmation and never disconnects', async t => {
+  const { f, a, store, file } = await savedFixture(t);
+  a.checks.length = 0;
+  assert.match(await a.call('ferry-forget'), /No Ferry connection is saved.*Nothing was removed/); assert.equal(a.checks.length, 0);
+  assert.match(await a.call('ferry-forget', 'now'), /without arguments/);
+  await a.call('ferry-connect'); assert.equal((await store.read()).status, 'saved');
+  a.ctx.ui.confirm = async () => false; await a.call('ferry-forget'); assert.equal((await store.read()).status, 'saved');
+  a.ctx.ui.confirm = async (title, text) => { a.checks.push(title + ' ' + text); return true; };
+  assert.match(await a.call('ferry-forget'), /removed\. Any running Ferry connection is unchanged/);
+  assert.match(a.checks.at(-1), /^Forget the saved Ferry connection\? http:\/\/192\.168\.1\.5:42817\n\n.*does not disconnect a running Ferry connection/);
+  await assert.rejects(stat(file), { code: 'ENOENT' });
+  assert.match(await a.call('ferry-status'), /connected.*shared and selected/); assert.equal(f.signal.aborted, false);
+  await a.call('ferry-disconnect');
 });

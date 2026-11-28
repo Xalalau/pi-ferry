@@ -2,7 +2,7 @@
 
 Use Ferry’s shared **Agent** timeline to work in the **same session you have open in Pi Web**. A prompt sent from Ferry uses that session’s conversation, selected model and provider, tools, extensions and project instructions. Pi still owns the files, permissions and tool approvals. **There is no second model to configure or expose.** Telegram can stay connected; no bot, bot token or Telegram patch is needed for Ferry.
 
-**Share a session only with people you trust to operate it.** An authorized Ferry operator can ask Pi to read or change files using its existing tools. An answer can reveal earlier conversation or tool results. Joined devices and integrations with `read` or `read_write` access can read the shared prompts, replies and session names, even when they cannot operate the connector. A private token file is not a sandbox against tools running as the same user.
+**Share a session only with people you trust to operate it.** An authorized Ferry operator can ask Pi to read or change files using its existing tools. An answer can reveal earlier conversation or tool results. Joined devices and integrations with `read` or `read_write` access can read the shared prompts, replies and session names, even when they cannot operate the connector. A private token file, or the copy saved in the Pi profile, is not a sandbox against tools running as the same user.
 
 ## Connect your running Pi Web
 
@@ -10,10 +10,10 @@ Use Ferry’s shared **Agent** timeline to work in the **same session you have o
 
 On POSIX with Node ≥22.19.0, use the account and agent directory of the **Pi Web server**, not a separate TUI profile (set `PI_CODING_AGENT_DIR` if nondefault). Choose **one** install method. Check `pi list` and the profile’s extensions first; if Ferry is already installed, don’t add a second copy. Leave Telegram as it is.
 
-**Local Pi package:** obtain the trusted, generated `pi-ferry-1.1.3` package directory or [build it from a prepared checkout](docs/ferry-pi-install.md). If transferring a `.tgz`, verify and extract it first. Keep the folder at a permanent path outside `extensions/`, then register **that directory**, not the archive or repository root:
+**Local Pi package:** obtain the trusted, generated `pi-ferry-1.2.0` package directory or [build it from a prepared checkout](docs/ferry-pi-install.md). If transferring a `.tgz`, verify and extract it first. Keep the folder at a permanent path outside `extensions/`, then register **that directory**, not the archive or repository root:
 
 ```sh
-PKG="$HOME/.local/share/pi-packages/pi-ferry-1.1.3"  # replace with the actual package directory
+PKG="$HOME/.local/share/pi-packages/pi-ferry-1.2.0"  # replace with the actual package directory
 pi install "$PKG"
 pi list
 ```
@@ -38,11 +38,13 @@ On the host that will run the connector, use the connector’s POSIX account and
 )
 ```
 
-Use a canonical absolute path **as seen by the connector** (inside the Pi Web container if applicable), outside the checkout and shared profile. The account must own the `0700` directory and regular, single-link `0600` or `0400` file. No symlinks; use trusted non-writable ancestors. Keep the value out of chat, command arguments, shell history, environment variables, URLs and logs.
+Use a canonical absolute path **as seen by the connector** (inside the Pi Web container if applicable), outside the checkout and shared profile. The account must own the `0700` directory and regular, single-link `0600` or `0400` file. No symlinks; use trusted non-writable ancestors. Keep the value out of chat, command arguments, shell history, environment variables, URLs and logs. Pi Web needs this file only until its first confirmed connection, which saves a copy in the Pi profile (step 3).
 
 ### 3. Activate from the session you intend to share
 
 In that regular **Pi Web** session, run **`/ferry-connect`** without arguments. Enter the **Ferry Server origin reachable from Pi Web** (not the Pi Web URL or a model endpoint). Review the destination and permission warning, then supply the **path** to the token file. Neither installing the extension nor generating the token publishes a session.
+
+Once Ferry confirms the registration, the connector saves that origin and token in the Pi Web profile as `pi-ferry-connection.json` (owner-only `0600`, in `PI_CODING_AGENT_DIR` or `~/.pi/agent`). A later `/ferry-connect` shows the saved origin and asks only for your consent to share the session. To change the server or token, run **`/ferry-forget`**, then `/ferry-connect` again. In Docker, the profile volume keeps the saved copy when the container is recreated, even if the token file lived in the container's home. Anyone who can write the profile can already replace the extension, so a group-writable profile is accepted.
 
 **Docker example:** suppose Ferry publishes its server port as `192.168.1.20:42817->42817/tcp` on the host’s private interface. If the Pi Web container can reach that interface, enter **`http://192.168.1.20:42817`**. Substitute your actual private IP and published port; no path or trailing slash. `http://127.0.0.1:42817` in the Pi Web container reaches *that container*, not a sibling or its host. Prefer private HTTPS with a verified certificate: on plain LAN HTTP, anyone who can intercept the connection can see the token and messages. Do not publish a model port.
 
@@ -65,13 +67,14 @@ With a media-capable Ferry Server/Web and the live extension, select files in **
 | Ferry | `/queue`, `/abort`, `/stop` | `/queue` shows Ferry’s waiting turns only. `/abort` requests interruption of Ferry’s own active turn and keeps waiting turns; `/stop` also clears Ferry’s waiting turns. Neither cancels a Web or Telegram turn, rolls back tool effects, or stops the receiver. |
 | Ferry | `/disconnect` | When idle with an empty Ferry queue, detach the selected session. It remains shared and the receiver stays online. |
 | Pi Web | `/ferry-unshare` | In the **nonselected, idle session** to withdraw, unshare just that session. If it is selected, first wait for idle and an empty Ferry queue, send `/disconnect` **in Ferry** and wait for its receipt. Confirm only the “Withdraw only this session” dialog, not a whole-receiver disconnect. |
+| Pi Web | `/ferry-forget` | After confirmation, delete only the saved Ferry server and AI token from the Pi profile. A running activation stays connected; the next `/ferry-connect` asks for the server and token file again. |
 | Pi Web | `/ferry-disconnect` | From the session that started the receiver or another shared session, stop the **whole Ferry receiver** and withdraw all sessions from this activation. Pi conversations and Telegram remain intact. Closing a browser is not a disconnect. |
 
 ## Recover a live connection
 
 - **Want to share a withdrawn session again?** Its ID is retired for this activation so old picker choices cannot regain access. Once work has settled, stop the receiver with `/ferry-disconnect`, start a fresh activation with `/ferry-connect` and explicitly share the sessions you want. `/ferry-share` alone cannot restore the withdrawn session in the old activation.
-- **Offline?** Use `/ferry-status` locally in Pi Web; **Connector online** in Ferry reports a heartbeat, not which session is selected. Check the compatibility or registration stage, the Ferry origin from the Pi Web container, file path/permissions and current AI grant. Use one receiver per binding.
-- **Lost or exposed token?** Stop the receiver. On the **issuing device**, go to **Settings → Integrations → Manage AI token** and regenerate it (or revoke it if finished). Ferry cannot show the old value again. Regeneration invalidates it for new requests; save the show-once replacement using a **new** private directory/file, then `/ferry-connect` with that path. Turning off AI compatibility is not erasing history.
+- **Offline?** Use `/ferry-status` locally in Pi Web; **Connector online** in Ferry reports a heartbeat, not which session is selected. Check the compatibility or registration stage, the Ferry origin from the Pi Web container, file path/permissions and current AI grant. If registration fails with the saved connection, the token may have been regenerated or the server moved: run `/ferry-forget`, then `/ferry-connect`. Use one receiver per binding.
+- **Lost or exposed token?** Stop the receiver. On the **issuing device**, go to **Settings → Integrations → Manage AI token** and regenerate it (or revoke it if finished). Ferry cannot show the old value again. Regeneration invalidates it for new requests; save the show-once replacement using a **new** private directory/file, run `/ferry-forget` to drop the saved old token, then `/ferry-connect` with that path. Turning off AI compatibility is not erasing history.
 - **Uncertain send or lost reply?** Use **Check receipt** on the submitting device and inspect both the Ferry timeline and the Pi session before sending again. A tool may already have run or a reply may already be published. Resolve the cause and let the previous receiver go offline. A restart/reload does **not** republish sessions or replay Ferry history: reconnect and share deliberately.
 
 ## Standalone worker

@@ -70,7 +70,10 @@ try {
   const patches = systemPatches(second);
   await web(first,'/ferry-connect');
   const messages = w => logs.get(w).filter(e=>e.method==='notify').map(e=>e.message).join('\n');
-  assert.match(messages(first),/Connected\. Open Agent/,messages(first)); assert.ok(claims>0);
+  assert.match(messages(first),/Connected\. Open Agent.*Saved this Ferry server and AI token/,messages(first)); assert.ok(claims>0);
+  // Saved only after the confirmed registration, owner-only, in the real profile directory.
+  const saved = join(agentDir,'pi-ferry-connection.json'); assert.equal(statSync(saved).mode & 0o7777,0o600);
+  assert.deepEqual(JSON.parse(readFileSync(saved,'utf8')),{format:'pi-ferry-connection-v1',origin,token});
   await status(first,/shared and selected/); await status(second,/not shared/);
   const panel = await ferry('command','/start'); assert.ok(!panel.error && panel.inline_keyboard.flat().some(b=>b.command==='/model'));
   first.inner.setSessionName('Fixture shared first'); second.inner.setSessionName('Fixture private second');

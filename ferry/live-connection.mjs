@@ -1,0 +1,99 @@
+// The live connector's saved Ferry origin and AI token in the Pi profile, so a
+// recreated container or a later activation needs no second token entry. Read
+// and written only by explicit /ferry-connect and /ferry-forget. Zones: Ferry credentials.
+import { randomBytes } from 'node:crypto';
+import { constants as fs } from 'node:fs';
+import { lstat, open, rename, unlink } from 'node:fs/promises';
+import { homedir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { credentialLike } from './local.mjs';
+import { ferryOrigin } from './live-transport.mjs';
+
+export const savedConnectionFormat = 'pi-ferry-connection-v1';
+export const savedConnectionName = 'pi-ferry-connection.json';
+const maxBytes = 1024;
+
+// Pi's own default: PI_CODING_AGENT_DIR (with a leading ~), else ~/.pi/agent.
+export function profileDir(env = process.env) {
+  const value = env.PI_CODING_AGENT_DIR, home = homedir();
+  if (!value) return resolve(home, '.pi', 'agent');
+  return resolve(value === '~' ? home : value.startsWith('~/') ? join(home, value.slice(2)) : value);
+}
+
+const serialize = (origin, token) => JSON.stringify({ format: savedConnectionFormat, origin, token }) + '\n';
+function usable(origin, token) {
+  try {
+    // Exactly what /ferry-connect would have produced; no normalization on read.
+    return typeof origin === 'string' && ferryOrigin(origin) === origin && typeof token === 'string' && token.length === 53 && credentialLike(token);
+  } catch { return false; }
+}
+// A real directory owned by this account or root. Group-writable profiles (shared
+// Docker volumes) are accepted: whoever can write the profile can already replace
+// this extension. World-writable ones are not.
+async function trustedProfile(dir) {
+  const s = await lstat(dir);
+  if (!s.isDirectory() || ![process.geteuid(), 0].includes(s.uid) || (s.mode & 0o002)) throw Error('Untrusted Pi profile directory.');
+}
+const privateFile = s => s.isFile() && s.uid === process.geteuid() && s.nlink === 1 && (s.mode & 0o7777) === 0o600 && s.size <= maxBytes;
+
+export function savedConnection(dir = profileDir()) {
+  if (typeof dir !== 'string' || resolve(dir) !== dir) throw Error('Expected an absolute Pi profile directory.');
+  const path = join(dir, savedConnectionName);
+  // {status:'none'} only when nothing is saved; anything else unusable is 'invalid'.
+  async function read() {
+    let handle;
+    try {
+      let before;
+      try { before = await lstat(path); } catch (e) { if (e?.code === 'ENOENT') return { status: 'none' }; throw e; }
+      await trustedProfile(dir);
+      if (!privateFile(before) || !fs.O_NOFOLLOW || !fs.O_NONBLOCK) throw Error();
+      handle = await open(path, fs.O_RDONLY | fs.O_NOFOLLOW | fs.O_NONBLOCK);
+      const st = await handle.stat();
+      if (!privateFile(st) || st.dev !== before.dev || st.ino !== before.ino) throw Error();
+      const bytes = Buffer.alloc(maxBytes + 1), { bytesRead } = await handle.read(bytes, 0, bytes.length, 0);
+      if (bytesRead !== st.size) throw Error();
+      const text = new TextDecoder('utf-8', { fatal: true }).decode(bytes.subarray(0, bytesRead));
+      const data = JSON.parse(text);
+      // Strict: exactly the three keys, in the exact bytes this module writes.
+      if (!data || typeof data !== 'object' || Array.isArray(data) || Object.keys(data).length !== 3 ||
+          data.format !== savedConnectionFormat || !usable(data.origin, data.token) || text !== serialize(data.origin, data.token)) throw Error();
+      return { status: 'saved', origin: data.origin, token: data.token };
+    } catch { return { status: 'invalid' }; } // Never echo paths, contents or errno details.
+    finally { await handle?.close().catch(() => {}); }
+  }
+  // Atomic replacement: an exclusive 0600 temp file in the same directory, fsync, rename.
+  async function save(origin, token) {
+    if (!usable(origin, token)) throw Error('Invalid Ferry connection.');
+    let handle, temp, created = false;
+    try {
+      await trustedProfile(dir);
+      temp = join(dir, `.${savedConnectionName}.${randomBytes(8).toString('hex')}.tmp`);
+      handle = await open(temp, fs.O_WRONLY | fs.O_CREAT | fs.O_EXCL | fs.O_NOFOLLOW, 0o600);
+      created = true; // Only a file this call created may be removed on failure.
+      // The reader requires exactly 0600; only a umask that masks owner bits needs a change.
+      if (((await handle.stat()).mode & 0o7777) !== 0o600) await handle.chmod(0o600);
+      await handle.writeFile(serialize(origin, token));
+      // Node's permission model (not Pi Web's default runtime) disables fsync outright;
+      // any other sync failure aborts the save.
+      await handle.sync().catch(e => { if (e?.code !== 'ERR_ACCESS_DENIED') throw e; });
+      await handle.close(); handle = undefined;
+      await rename(temp, path); created = false;
+    } catch { throw Error('Cannot save the Ferry connection.'); }
+    finally {
+      await handle?.close().catch(() => {});
+      if (created) await unlink(temp).catch(() => {});
+    }
+  }
+  // Unlink this one directory entry (never a directory, never through a symlinked profile).
+  async function forget() {
+    try {
+      await trustedProfile(dir);
+      let s;
+      try { s = await lstat(path); } catch (e) { if (e?.code === 'ENOENT') return false; throw e; }
+      if (s.isDirectory()) throw Error();
+      await unlink(path);
+      return true;
+    } catch { throw Error('Cannot remove the saved Ferry connection.'); }
+  }
+  return Object.freeze({ path, read, save, forget });
+}

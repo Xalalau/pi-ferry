@@ -1,0 +1,120 @@
+// Saved Ferry connection storage in a disposable profile directory. No Pi, network or real token.
+import assert from 'node:assert/strict';
+import { chmod, link, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, symlink, writeFile } from 'node:fs/promises';
+import { homedir, tmpdir } from 'node:os';
+import { join } from 'node:path';
+import test from 'node:test';
+import { profileDir, savedConnection } from '../live-connection.mjs';
+
+const token = 'ferry_int_' + 'A1-_'.repeat(10) + 'xyz', origin = 'https://ferry.lan';
+const bytes = (o = origin, t = token, format = 'pi-ferry-connection-v1') => JSON.stringify({ format, origin: o, token: t }) + '\n';
+async function profile(t) {
+  const dir = await mkdtemp(join(await realpath(tmpdir()), 'ferry-connection-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  return { dir, store: savedConnection(dir), file: join(dir, 'pi-ferry-connection.json') };
+}
+const put = (file, content, mode = 0o600) => writeFile(file, content, { mode }).then(() => chmod(file, mode));
+
+test('profile directory follows Pi: PI_CODING_AGENT_DIR (with ~) or ~/.pi/agent, always absolute', () => {
+  assert.equal(token.length, 53);
+  assert.equal(profileDir({}), join(homedir(), '.pi', 'agent'));
+  assert.equal(profileDir({ PI_CODING_AGENT_DIR: '/srv/pi/agent/' }), '/srv/pi/agent');
+  assert.equal(profileDir({ PI_CODING_AGENT_DIR: '~/profile' }), join(homedir(), 'profile'));
+  assert.equal(profileDir({ PI_CODING_AGENT_DIR: 'relative' }), join(process.cwd(), 'relative'));
+  assert.throws(() => savedConnection('relative/dir'));
+});
+
+test('nothing saved, then an atomic 0600 save with exact bytes, whatever the umask; replacing leaves no temp file', async t => {
+  const { dir, store, file } = await profile(t);
+  assert.deepEqual(await store.read(), { status: 'none' }); assert.equal(store.path, file);
+  const old = process.umask();
+  try {
+    for (const mask of [0o022, 0o077, 0o277]) {
+      process.umask(mask);
+      const next = mask === 0o277 ? 'http://10.0.0.7:8080' : origin;
+      await store.save(next, token);
+      const s = await stat(file);
+      assert.equal(s.mode & 0o7777, 0o600); assert.equal(s.uid, process.geteuid()); assert.equal(s.nlink, 1);
+      assert.equal(await readFile(file, 'utf8'), bytes(next));
+      assert.deepEqual(await store.read(), { status: 'saved', origin: next, token });
+    }
+  } finally { process.umask(old); }
+  assert.deepEqual(await readdir(dir), ['pi-ferry-connection.json']);
+});
+
+test('save refuses values a connect could not have used, and never writes them', async t => {
+  const { dir, store } = await profile(t);
+  for (const [o, k] of [['http://127.0.0.1:80', token], ['http://example.com', token], [origin + '/', token], [origin, token.slice(1)],
+    [origin, token + 'x'], [origin, 'ferry_ext_' + token.slice(10)], [origin, null], [undefined, token]]) {
+    await assert.rejects(store.save(o, k));
+  }
+  assert.deepEqual(await readdir(dir), []);
+});
+
+test('unusable files read as invalid, never partially: mode, type, links, owner, size, encoding, keys, values, layout', async t => {
+  const { dir, store, file } = await profile(t);
+  const cases = [
+    () => put(file, bytes(), 0o644), () => put(file, bytes(), 0o400), () => put(file, bytes(), 0o640), () => put(file, bytes(), 0o700),
+    async () => { const real = join(dir, 'real'); await put(real, bytes()); await symlink(real, file); },
+    async () => { await put(file, bytes()); await link(file, join(dir, 'second-link')); },
+    () => mkdir(file),
+    () => put(file, JSON.stringify({ format: 'pi-ferry-connection-v1', origin, token, extra: true }) + '\n'),
+    () => put(file, JSON.stringify({ format: 'pi-ferry-connection-v1', origin }) + '\n'),
+    () => put(file, JSON.stringify({ origin, format: 'pi-ferry-connection-v1', token }) + '\n'),
+    () => put(file, JSON.stringify({ format: 'pi-ferry-connection-v1', origin, token }, null, 2) + '\n'),
+    () => put(file, bytes().trimEnd()),
+    () => put(file, `{"format":"pi-ferry-connection-v1","origin":"http://10.0.0.1","origin":"${origin}","token":"${token}"}\n`),
+    () => put(file, bytes(origin, token, 'pi-ferry-connection-v2')),
+    () => put(file, bytes('http://127.0.0.1:80')), () => put(file, bytes('http://example.com')), () => put(file, bytes('HTTPS://ferry.lan')),
+    () => put(file, bytes(origin, token.slice(0, 52))), () => put(file, bytes(origin, 'x'.repeat(53))),
+    () => put(file, Buffer.concat([Buffer.from(bytes().slice(0, -2)), Buffer.from([0xff]), Buffer.from('"}\n')])),
+    () => put(file, bytes() + ' '.repeat(1024)), () => put(file, '[]\n'), () => put(file, ''),
+  ];
+  for (const make of cases) {
+    await rm(file, { recursive: true, force: true });
+    await make(); assert.deepEqual(await store.read(), { status: 'invalid' }, String(make));
+  }
+  await rm(file, { recursive: true, force: true });
+  await put(file, bytes()); assert.equal((await store.read()).status, 'saved');
+  // Another effective user: the file (and a profile that is neither theirs nor root's) is not trusted.
+  const uid = process.geteuid(); t.mock.method(process, 'geteuid', () => uid + 1);
+  assert.deepEqual(await store.read(), { status: 'invalid' }); await assert.rejects(store.save(origin, token));
+});
+
+test('profile directory trust: real directory owned by this account; group-writable accepted, world-writable and symlinked refused', async t => {
+  const { dir, store, file } = await profile(t);
+  await store.save(origin, token);
+  await chmod(dir, 0o775); assert.equal((await store.read()).status, 'saved'); await store.save('http://10.0.0.7', token);
+  await chmod(dir, 0o777); assert.deepEqual(await store.read(), { status: 'invalid' });
+  await assert.rejects(store.save(origin, token)); await assert.rejects(store.forget());
+  await chmod(dir, 0o700);
+  const alias = join(await realpath(tmpdir()), `ferry-connection-alias-${process.pid}`);
+  await symlink(dir, alias); t.after(() => rm(alias, { force: true }));
+  const viaLink = savedConnection(alias);
+  assert.deepEqual(await viaLink.read(), { status: 'invalid' });
+  await assert.rejects(viaLink.save(origin, token)); await assert.rejects(viaLink.forget());
+  assert.equal(await readFile(file, 'utf8'), bytes('http://10.0.0.7'), 'nothing written or removed through the symlink');
+});
+
+test('save replaces a planted symlink or bad file atomically without following it; a directory there fails cleanly', async t => {
+  const { dir, store, file } = await profile(t);
+  const victim = join(dir, 'victim'); await put(victim, 'untouched');
+  await symlink(victim, file); await store.save(origin, token);
+  assert.equal(await readFile(victim, 'utf8'), 'untouched'); assert.ok((await lstat(file)).isFile());
+  assert.equal((await store.read()).status, 'saved');
+  await rm(file); await mkdir(file);
+  await assert.rejects(store.save(origin, token));
+  assert.deepEqual((await readdir(dir)).sort(), ['pi-ferry-connection.json', 'victim'], 'temp file removed after a failed rename');
+  await assert.rejects(store.forget()); assert.ok((await stat(file)).isDirectory(), 'forget never removes a directory');
+});
+
+test('forget unlinks exactly the saved entry and reports whether one existed', async t => {
+  const { dir, store, file } = await profile(t);
+  assert.equal(await store.forget(), false);
+  const other = join(dir, 'settings.json'); await put(other, '{}');
+  await store.save(origin, token); assert.equal(await store.forget(), true);
+  await assert.rejects(stat(file), { code: 'ENOENT' }); assert.equal(await readFile(other, 'utf8'), '{}');
+  // An unusable entry (here a symlink) can be forgotten too; its target survives.
+  await symlink(other, file); assert.equal(await store.forget(), true);
+  assert.equal(await readFile(other, 'utf8'), '{}'); assert.deepEqual(await store.read(), { status: 'none' });
+});

@@ -7,8 +7,8 @@ This package connects Ferry's shared **Agent** timeline to a Pi Web session you 
 Use the Pi Web account and its intended profile (`PI_CODING_AGENT_DIR` if nondefault). Put the **entire folder** in a permanent location with trusted writers, outside Pi's `extensions/` directories. If given an npm-format `.tgz`, verify its digest against a trusted copy, then extract it there first. For example, with a **new** destination in Bash:
 
 ```bash
-PKG="$HOME/.local/share/pi-packages/pi-ferry-1.1.3"
-ARCHIVE=/absolute/path/to/pi-ferry-1.1.3.tgz
+PKG="$HOME/.local/share/pi-packages/pi-ferry-1.2.0"
+ARCHIVE=/absolute/path/to/pi-ferry-1.2.0.tgz
 ( set -eu; umask 077; mkdir -p -- "$(dirname "$PKG")"; mkdir -- "$PKG"; tar -xzf "$ARCHIVE" -C "$PKG" --strip-components=1 )
 ```
 
@@ -22,12 +22,12 @@ pi list
 
 Choose exactly one Ferry provider. Check for a previous Ferry package, an auto-discovered `extensions/pi-ferry` sibling, and explicit extension paths (settings or `-e`). If one exists, stop; don't combine installs. Leave any independent Telegram extension and its state alone. Local path installation records the path in Pi settings; **it doesn't copy the folder**. Keep that path and its contents stable. No `npm install`, build, install scripts, registry or npm publish is needed. Loading is a separate operator decision; open a fresh regular Pi Web session when ready.
 
-To uninstall, disconnect Ferry first if active, coordinate shutdown of processes using the package, then run `pi remove "$PKG"` with the **same profile and exact path**. `pi list` should no longer include it. This unregisters the path; it doesn't erase the folder, token or conversations. For an upgrade, remove the old path before installing the new version. No switch, reconnect or reload is automatic.
+To uninstall, disconnect Ferry first if active, coordinate shutdown of processes using the package, then run `pi remove "$PKG"` with the **same profile and exact path**. `pi list` should no longer include it. This unregisters the path; it doesn't erase the folder, token, saved connection or conversations (run `/ferry-forget` first to delete the saved connection). For an upgrade, remove the old path before installing the new version. No switch, reconnect or reload is automatic.
 
 ## Connect one shared Agent
 
 1. On a joined Ferry device: **Settings → Integrations → AI compatibility → Generate AI token**. Save the show-once **AI token**, not a Read only/Read and write API token, privately on the Pi Web host. Use a canonical absolute path (for example `$HOME/.ferry-pi-private/bridge.token`): owner-only directory `0700`, regular single-link file `0600` or `0400`, trusted ancestors. Keep it outside the package, shared profile, and Telegram state. Never paste the value in a command, chat or log.
-2. In the regular Pi Web session to share, run `/ferry-connect` without arguments. Confirm the Ferry Server origin **reachable from Pi Web** and the sharing warning. Supply the **path to the token file**, not the token. Prefer trusted private HTTPS off loopback. `/ferry-status` reports local status without a token read.
+2. In the regular Pi Web session to share, run `/ferry-connect` without arguments. Confirm the Ferry Server origin **reachable from Pi Web** and the sharing warning. Supply the **path to the token file**, not the token. Prefer trusted private HTTPS off loopback. `/ferry-status` reports local status without a token read. After Ferry confirms the registration, the origin and token are saved as `pi-ferry-connection.json` (`0600`) in the Pi profile; later connects show the saved origin and ask only for consent. `/ferry-forget` deletes that file after confirmation without disconnecting; use it before connecting with a regenerated token or another server.
 3. In Ferry, **Open Agent** and send `/start` or a text prompt. This is **one shared timeline**, not a private bot per device/session. Authorized readers can see its messages; senders can ask the selected Pi session to use its tools and reveal context. Share only with trusted operators. To offer another eligible session in the same workspace, run `/ferry-share` there and confirm. Ferry's `/sessions` selects among the shared sessions; sharing doesn't create another Agent or token.
 4. To withdraw **only one** session, run `/ferry-unshare` in that shared, **nonselected** Pi session. Wait for pending work/controls to settle. If it is selected, first select another eligible session in Ferry, or send `/disconnect` **in Ferry** when idle with its queue empty and wait for the receipt. Confirm withdrawal in Pi; other shares and the receiver stay online. A withdrawn session cannot be shared again in the same activation. To end the whole activation, run `/ferry-disconnect` in its owner or a still-shared Pi session and confirm. Reconnect and share deliberately if needed. Stopping doesn't undo tool actions, retract messages or delete Pi sessions. Telegram remains independent.
 
