@@ -31,6 +31,8 @@ function fixture() {
       async claim() { claims++; log.push('claim:' + origin); return { generation: gen, job: null, queue_count: 0 }; }, result: assert.fail,
     }) }),
     token: async path => { log.push(`token:${path}`); return 'not-a-token-for-a-real-server'; },
+    tokenPath: () => '/private/token.file', written: [],
+    async writeToken(path, token) { log.push(`write:${path}`); ports.written.push(token); },
     session: async options => {
       const adapter = pi = createLivePiSession({ ...options, archiveState: () => ({ sessions:{} }), setArchived: assert.fail,
         refreshIndex: async () => {}, createRegular: async () => make(`ferry-created-${++created}`), runTurn: assert.fail });
@@ -61,7 +63,7 @@ function fixture() {
     const w = make(id), { inner, run } = w, sm = inner.sessionManager;
     const commands = new Map(), tools = new Map(), events = new Map(), notices = [], checks = [], statuses = [];
     const ctx = { sessionManager: sm, cwd: '/fixture', hasUI: true, ui: {
-      input: async label => label.startsWith('Path') ? '/private/token.file' : 'http://192.168.1.5:42817',
+      input: async label => label.startsWith('Ferry AI token') ? '' : 'http://192.168.1.5:42817',
       confirm: async (title,text) => { checks.push(title+' '+text); return consent; }, notify: s => notices.push(s), setStatus: (_,s) => statuses.push(s),
     } };
     registerFerryExtension({ registerTool(t) { tools.set(t.name,t); }, registerCommand(k,v) { commands.set(k,v); }, on(k,v) { events.set(k,v); } }, ports, host);
@@ -78,7 +80,7 @@ function fixture() {
 
 test('Ferry registers its own commands and one guarded artifact tool; cancellation, pasted arguments and non-Web contexts never read the credential', async () => {
   const f = fixture(), p = f.add('first-fixture', false);
-  assert.deepEqual([...p.commands.keys()].sort(), ['ferry-connect','ferry-disconnect','ferry-forget','ferry-share','ferry-status','ferry-unshare']); assert.deepEqual(f.log, []);
+  assert.deepEqual([...p.commands.keys()].sort(), ['ferry-connect','ferry-disconnect','ferry-forget','ferry-share','ferry-status','ferry-token','ferry-unshare']); assert.deepEqual(f.log, []);
   assert.deepEqual([...p.tools.keys()], ['ferry_attach']);
   const tool = p.tools.get('ferry_attach');
   assert.deepEqual(tool.prepareLoadout(), {hiddenDeclarations:['ferry_attach']});
@@ -443,4 +445,35 @@ test('no auto-start when the receiver is off, the file is legacy, or this is not
   terminal.f.ports.web = async () => { tried++; throw Error('One running Pi Web runtime is required.'); };
   const q = terminal.f.add('first-fixture'); q.event('session_start'); await tick(); q.event('session_start'); await tick();
   assert.equal(tried, 1); assert.equal(terminal.f.claims, 0); assert.equal(terminal.f.receiver, undefined);
+});
+
+test('the token is typed, not a path: it is kept in the default private file; an invalid one saves and sends nothing', async t => {
+  const { f, a, store, prompts } = await savedFixture(t); t.after(f.stop);
+  const typed = 'ferry_int_' + 'T'.repeat(43), seen = [], network = f.ports.network;
+  f.ports.network = async () => { const n = await network(); return { ...n, liveBridgeTransport: (o, k) => { seen.push(k); return n.liveBridgeTransport(o, k); } }; };
+  a.ctx.ui.input = async label => { prompts.push(label); return label.startsWith('Ferry AI token') ? 'not a token' : lan; };
+  assert.match(await a.call('ferry-connect'), /not a Ferry AI token.*Nothing was saved/);
+  assert.equal(f.claims, 0); assert.deepEqual(f.ports.written, []); assert.deepEqual(await store.read(), { status: 'none' });
+  assert.ok(prompts.every(p => !/path|FILE/.test(p)), 'no token-path prompt');
+  a.ctx.ui.input = async label => label.startsWith('Ferry AI token') ? `  ${typed}  ` : lan;
+  assert.match(await a.call('ferry-connect'), /^Connected\./);
+  assert.deepEqual(f.ports.written, [typed]); assert.ok(f.log.includes('write:/private/token.file')); assert.deepEqual(seen, [typed]);
+  assert.equal((await store.read()).token, typed); await a.call('ferry-disconnect');
+});
+
+test('/ferry-token replaces the token in the file and saved copy and reconnects the running receiver at once', async t => {
+  const { f, a, store } = await savedFixture(t); t.after(f.stop);
+  await a.call('ferry-connect'); assert.equal(f.claims, 1);
+  const rotated = 'ferry_int_' + 'N'.repeat(43), checks = a.checks.length;
+  a.ctx.ui.input = async () => 'ferry_int_short';
+  assert.match(await a.call('ferry-token'), /not a Ferry AI token.*Nothing was changed/); assert.deepEqual(f.ports.written, []);
+  a.ctx.ui.input = async label => { assert.match(label, /^Ferry AI token/); return rotated; };
+  f.ports.token = async () => rotated; // the file now holds what was typed
+  assert.match(await a.call('ferry-token'), /AI token saved\. The Ferry receiver is reconnecting with it now/);
+  assert.deepEqual(f.ports.written, [rotated]); assert.equal((await store.read()).token, rotated);
+  await until(() => f.claims === 2 && f.receiver?.status === 'connected', 'immediate reconnection');
+  assert.equal(a.checks.length, checks, 'no consent dialog'); await a.call('ferry-disconnect');
+  // Without a running receiver it only saves and says how to connect.
+  a.ctx.ui.input = async () => rotated;
+  assert.match(await a.call('ferry-token'), /AI token saved\. Run \/ferry-connect to connect with it\./); assert.equal(f.claims, 2);
 });

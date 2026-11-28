@@ -43,7 +43,7 @@ export async function web(w,message) {
   await until(() => !w.isRunning() && w.getDebugSnapshot().run.mutatingCommands === 0,'Web command settled');
 }
 
-export async function sessions({pkg, runtime, sentinel = false, answerUI = (_w, e) => e.method === 'confirm' ? {confirmed:true} : {value:e.placeholder}}) {
+export async function sessions({pkg, runtime, sentinel = false, answerUI = (_w, e) => e.method === 'confirm' ? {confirmed:true} : {value:e.title.startsWith('Ferry AI token') ? '' : e.placeholder}}) {
   const {loadPiWeb} = await import(new URL('host/pi-web.mjs',runtime));
   const {pinnedLivePiWeb} = await import(new URL('ferry/live-pi-web.mjs',runtime));
   const {sdk, manager} = await loadPiWeb({pkg}); // Host loads the real Web runtime, independently of Ferry.
@@ -76,7 +76,7 @@ export async function sessions({pkg, runtime, sentinel = false, answerUI = (_w, 
     assert.equal(manager.hH(w.sessionId),w); assert.equal(native.findLive(w.sessionId),w);
     inners.set(w,w.inner); tools.set(w,w.inner.getActiveToolNames()); for (const name of ['read','bash','edit','write']) assert.ok(tools.get(w).includes(name));
     const {commands} = await w.send({type:'get_commands'});
-    assert.deepEqual(commands.map(c=>c.name).filter(n=>n.startsWith('ferry-')).sort(),['ferry-connect','ferry-disconnect','ferry-forget','ferry-share','ferry-status','ferry-unshare']);
+    assert.deepEqual(commands.map(c=>c.name).filter(n=>n.startsWith('ferry-')).sort(),['ferry-connect','ferry-disconnect','ferry-forget','ferry-share','ferry-status','ferry-token','ferry-unshare']);
     assert.deepEqual(commands.map(c=>c.name).filter(n=>n.startsWith('telegram-')),sentinel ? ['telegram-sentinel'] : []);
     assert.equal(w.inner.model.id,'stock-web-test'); assert.ok(w.inner.systemPrompt.includes(marker));
     // Only the model stream is simulated. Pi owns the agent loop, tools, context, subscriptions and storage.

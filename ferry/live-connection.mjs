@@ -4,11 +4,11 @@
 // /ferry-forget. Zones: Ferry credentials.
 import { randomBytes } from 'node:crypto';
 import { constants as fs } from 'node:fs';
-import { lstat, open, rename, unlink } from 'node:fs/promises';
+import { lstat, mkdir, open, rename, unlink } from 'node:fs/promises';
 import { homedir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { SESSION_ID } from '../host/core.mjs';
-import { credentialLike } from './local.mjs';
+import { credentialLike, readBridgeToken } from './local.mjs';
 import { ferryOrigin } from './live-transport.mjs';
 
 export const savedConnectionFormat = 'pi-ferry-connection-v1';
@@ -119,4 +119,32 @@ export function savedConnection(dir = profileDir()) {
     } catch { throw Error('Cannot remove the saved Ferry connection.'); }
   }
   return Object.freeze({ path, read, save, forget });
+}
+
+// The default private token file: written when the operator types the token into
+// /ferry-connect or /ferry-token, read back through the usual private-file checks.
+export const defaultTokenFile = (home = homedir()) => join(home, '.ferry-pi-private', 'bridge.token');
+export const validToken = t => typeof t === 'string' && t.length === 53 && /^ferry_int_[A-Za-z0-9_-]{43}$/.test(t);
+export async function writeBridgeToken(path, token) {
+  if (!validToken(token) || typeof path !== 'string' || resolve(path) !== path) throw Error('Invalid AI token.');
+  let handle, temp, created = false;
+  try {
+    const dir = dirname(path);
+    await mkdir(dir, { recursive: true, mode: 0o700 });
+    const d = await lstat(dir);
+    if (!d.isDirectory() || d.uid !== process.geteuid() || (d.mode & 0o077)) throw Error();
+    temp = join(dir, `.bridge.token.${randomBytes(8).toString('hex')}.tmp`);
+    handle = await open(temp, fs.O_WRONLY | fs.O_CREAT | fs.O_EXCL | fs.O_NOFOLLOW, 0o600);
+    created = true;
+    if (((await handle.stat()).mode & 0o7777) !== 0o600) await handle.chmod(0o600);
+    await handle.writeFile(token + '\n');
+    await handle.sync().catch(e => { if (e?.code !== 'ERR_ACCESS_DENIED') throw e; });
+    await handle.close(); handle = undefined;
+    await rename(temp, path); created = false;
+    if (await readBridgeToken(path) !== token) throw Error();
+  } catch { throw Error('Cannot save the AI token file.'); }
+  finally {
+    await handle?.close().catch(() => {});
+    if (created) await unlink(temp).catch(() => {});
+  }
 }

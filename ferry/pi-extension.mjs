@@ -15,6 +15,8 @@ const outputNote = 'For files requested in THIS reply, write direct children of 
 const info = (ctx, text, level = 'info') => ctx.ui.notify(text, level);
 const savedNote = 'Saved connection. To change the Ferry server or AI token, run /ferry-forget, then /ferry-connect again.';
 const unusableNotice = 'The saved Ferry connection in this Pi profile is unusable and was ignored. Enter the Ferry server and token file again; a successful connection replaces it, or /ferry-forget removes it.';
+const tokenPattern = /^ferry_int_[A-Za-z0-9_-]{43}$/;
+const tokenTitle = 'Ferry AI token (paste the token from Ferry → Settings → Integrations)';
 const lanNotice = 'Unencrypted private network: the AI token and messages are visible to anyone able to intercept this connection. Prefer HTTPS.';
 const defaultPorts = {
   async web() { return (await import('./live-pi-web.mjs')).pinnedLivePiWeb(); },
@@ -23,6 +25,8 @@ const defaultPorts = {
     return createLivePiSession({ ...options, runTurn: runLivePiTurn });
   },
   network: () => import('./live-transport.mjs'), token: readBridgeToken,
+  tokenPath: () => join(homedir(), '.ferry-pi-private', 'bridge.token'),
+  async writeToken(path, token) { return (await import('./live-connection.mjs')).writeBridgeToken(path, token); },
   async saved() { return (await import('./live-connection.mjs')).savedConnection(); },
   async worker(options) { return (await import('./worker.mjs')).runWorker(options); },
   sleep: (ms, signal) => new Promise(resolve => {
@@ -111,9 +115,10 @@ export function registerFerryExtension(pi, ports = defaultPorts, host = globalTh
         // Consent with a saved connection turns the receiver on for later restarts right away.
         if (!untested) await persist();
         while (!stop.aborted) {
-          a.attempt++;
+          a.attempt++; a.kicked = new AbortController();
           let stage = 'private AI token file', registeredAt, timer;
           const attempt = new AbortController(), signal = AbortSignal.any([stop, attempt.signal]);
+          a.reconnect = () => { attempt.abort(); a.kicked.abort(); }; // e.g. after /ferry-token
           try {
             let token = cfg.token;
             if (!(untested && a.attempt === 1)) { try { token = await ports.token(cfg.tokenFile); } catch { /* use the saved copy */ } }
@@ -157,7 +162,8 @@ export function registerFerryExtension(pi, ports = defaultPorts, host = globalTh
           const lived = registeredAt !== undefined && now() - registeredAt >= d.stable;
           const wait = lived ? d.first : delay;
           delay = lived ? d.first : Math.min(delay * 2, d.max);
-          await sleep(wait, stop);
+          if (!a.kicked.signal.aborted) await sleep(wait, AbortSignal.any([stop, a.kicked.signal]));
+          delay = a.kicked.signal.aborted ? d.first : delay;
         }
       } catch { /* never into Pi */ }
       finally { a.status = 'disconnecting'; settle({ status: 'stopped' }); dispose(a); }
@@ -213,11 +219,17 @@ export function registerFerryExtension(pi, ports = defaultPorts, host = globalTh
         tokenFile = remembered.tokenFile;
         try { token = await ports.token(tokenFile); } catch { token = remembered.token; }
       } else {
-        const defaultFile = join(homedir(), '.ferry-pi-private', 'bridge.token');
-        const path = await ctx.ui.input('Path to the private AI token FILE, not the token (Enter for default)', defaultFile);
-        if (path === undefined || !same()) return;
-        tokenFile = path.trim() || defaultFile;
-        token = await ports.token(tokenFile);
+        // Ask for the token itself; it is kept in the fixed private token file. Enter
+        // without a value uses a token already in that file.
+        tokenFile = (ports.tokenPath ?? defaultPorts.tokenPath)();
+        const typed = await ctx.ui.input(tokenTitle, 'ferry_int_…  (Enter to use the token already saved on this host)');
+        if (typed === undefined || !same()) return;
+        const value = typed.trim();
+        if (value) {
+          if (!tokenPattern.test(value)) { info(ctx, 'That is not a Ferry AI token (ferry_int_ followed by 43 characters). Nothing was saved.', 'warning'); return; }
+          await (ports.writeToken ?? defaultPorts.writeToken)(tokenFile, value);
+          token = value;
+        } else token = await ports.token(tokenFile);
       }
       if (!same()) return;
       stage = 'AI token registration';
@@ -250,12 +262,29 @@ export function registerFerryExtension(pi, ports = defaultPorts, host = globalTh
     const description = state === 'selected' ? 'shared and selected' : state === 'shared' ? 'shared but not selected' : 'not shared';
     info(ctx, `Ferry: connected. This session is ${description}. Telegram is managed separately.`);
   });
+  command('ferry-token', 'Replace the saved Ferry AI token (after regenerating it in Ferry); the receiver reconnects with it', async (ctx, current) => {
+    const store = await ports.saved(), saved = await store.read();
+    if (!current()) return;
+    const typed = await ctx.ui.input(tokenTitle, 'ferry_int_…');
+    if (typed === undefined || !current()) return;
+    const value = typed.trim();
+    if (!tokenPattern.test(value)) return info(ctx, 'That is not a Ferry AI token (ferry_int_ followed by 43 characters). Nothing was changed.', 'warning');
+    const tokenFile = saved.status === 'saved' ? saved.tokenFile : (ports.tokenPath ?? defaultPorts.tokenPath)();
+    try {
+      await (ports.writeToken ?? defaultPorts.writeToken)(tokenFile, value);
+      if (saved.status === 'saved') { const { status: _, ...cfg } = saved; await store.save({ ...cfg, token: value }); }
+    } catch { return info(ctx, 'Could not save the AI token. Nothing was changed.', 'error'); }
+    if (!current()) return;
+    const a = host[service];
+    if (a?.reconnect) { a.reconnect(); return info(ctx, 'AI token saved. The Ferry receiver is reconnecting with it now; /ferry-status shows the result.'); }
+    info(ctx, saved.status === 'saved' ? 'AI token saved. Run /ferry-connect to connect with it.' : 'AI token saved. Run /ferry-connect and press Enter at the token prompt to use it.');
+  });
   command('ferry-forget', 'Stop the Ferry receiver and forget the saved Ferry server and AI token', async (ctx, current) => {
     const store = await ports.saved(), saved = await store.read();
     if (!current()) return;
     if (saved.status === 'none' && !host[service]) return info(ctx, 'No Ferry connection is saved in this Pi profile. Nothing was removed.');
     const what = saved.status === 'saved' ? saved.origin : saved.status === 'none' ? 'Running Ferry receiver' : 'Unusable saved connection';
-    if (!await ctx.ui.confirm('Forget the saved Ferry connection?', `${what}\n\nStop the Ferry receiver of this Pi Web process and remove the saved Ferry server and AI token from this Pi profile. The next /ferry-connect asks for the server and token file again. This does not revoke the AI token in Ferry.`)) return;
+    if (!await ctx.ui.confirm('Forget the saved Ferry connection?', `${what}\n\nStop the Ferry receiver of this Pi Web process and remove the saved Ferry server and AI token from this Pi profile. The next /ferry-connect asks for the server and the AI token again. This does not revoke the AI token in Ferry.`)) return;
     if (!current()) return;
     const a = host[service];
     if (a) { a.controller.abort(); await a.done; dispose(a); }

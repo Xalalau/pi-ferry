@@ -24,7 +24,7 @@ const { extensions, errors } = await discoverAndLoadExtensions([], process.cwd()
 assert.deepEqual(errors, []);
 assert.deepEqual(extensions.map(e => e.resolvedPath).sort(), ['pi-ferry', 'pi-telegram'].map(n => join(agent, 'extensions', n, 'index.ts')));
 const ferry = extensions.find(e => e.resolvedPath === join(target, 'index.ts'));
-assert.deepEqual([...ferry.commands.keys()].sort(), ['ferry-connect', 'ferry-disconnect', 'ferry-forget', 'ferry-share', 'ferry-status', 'ferry-unshare']);
+assert.deepEqual([...ferry.commands.keys()].sort(), ['ferry-connect', 'ferry-disconnect', 'ferry-forget', 'ferry-share', 'ferry-status', 'ferry-token', 'ferry-unshare']);
 assert.deepEqual([...ferry.tools.keys()], ['ferry_attach']);
 // session_start only restarts a receiver that an earlier /ferry-connect turned on (none in this profile).
 assert.ok(ferry.handlers.has('session_start'));

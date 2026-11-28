@@ -86,7 +86,7 @@ test('offline stock package install: unpacked npm payload survives source remova
   const fresh = load(); assert.deepEqual(fresh.errors, []);
   assert.deepEqual(fresh.extensions.filter(e => e.path === telegram.path), [telegram]);
   assert.deepEqual(fresh.extensions.filter(e => e.path !== telegram.path), [{ path: join(pkg, 'index.ts'),
-    commands: ['ferry-connect', 'ferry-disconnect', 'ferry-forget', 'ferry-share', 'ferry-status', 'ferry-unshare'], tools: ['ferry_attach'] }]);
+    commands: ['ferry-connect', 'ferry-disconnect', 'ferry-forget', 'ferry-share', 'ferry-status', 'ferry-token', 'ferry-unshare'], tools: ['ferry_attach'] }]);
   pi('remove', pkg); assert.ok(!pi('list').includes(pkg)); assert.deepEqual(load(), baseline);
   assert.ok(existsSync(pkg)); assert.deepEqual(census(pkg), expected); assert.deepEqual(census(tg), ts); assert.deepEqual(census(state), ss);
 });

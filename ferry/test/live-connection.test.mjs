@@ -4,7 +4,8 @@ import { chmod, link, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rm, st
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { profileDir, savedConnection } from '../live-connection.mjs';
+import { profileDir, savedConnection, writeBridgeToken } from '../live-connection.mjs';
+import { readBridgeToken } from '../local.mjs';
 
 const token = 'ferry_int_' + 'A1-_'.repeat(10) + 'xyz', origin = 'https://ferry.lan', tokenFile = '/home/me/.ferry-pi-private/bridge.token';
 const conn = (extra = {}) => ({ origin, tokenFile, token, workspace: '/workspace', session: 'session-0001', sessionFile: '/sessions/s.jsonl', enabled: true, ...extra });
@@ -134,4 +135,19 @@ test('forget unlinks exactly the saved entry and reports whether one existed', a
   // An unusable entry (here a symlink) can be forgotten too; its target survives.
   await symlink(other, file); assert.equal(await store.forget(), true);
   assert.equal(await readFile(other, 'utf8'), '{}'); assert.deepEqual(await store.read(), { status: 'none' });
+});
+
+test('a typed token is written atomically to an owner-only private file the token reader accepts', async t => {
+  const dir = await mkdtemp(join(await realpath(tmpdir()), 'ferry-token-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const file = join(dir, '.ferry-pi-private', 'bridge.token');
+  await writeBridgeToken(file, token);
+  assert.equal((await stat(join(dir, '.ferry-pi-private'))).mode & 0o777, 0o700); assert.equal((await stat(file)).mode & 0o7777, 0o600);
+  assert.equal(await readFile(file, 'utf8'), token + '\n'); assert.equal(await readBridgeToken(file), token);
+  const next = 'ferry_int_' + 'Z'.repeat(43); await writeBridgeToken(file, next);
+  assert.equal(await readBridgeToken(file), next); assert.deepEqual(await readdir(join(dir, '.ferry-pi-private')), ['bridge.token']);
+  for (const bad of ['', 'ferry_int_x', token + 'x', ' ' + token]) await assert.rejects(writeBridgeToken(file, bad));
+  await assert.rejects(writeBridgeToken('relative/bridge.token', token));
+  await chmod(join(dir, '.ferry-pi-private'), 0o750); await assert.rejects(writeBridgeToken(file, token), 'group-readable directory refused');
+  assert.equal(await readFile(file, 'utf8'), next + '\n');
 });

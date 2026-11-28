@@ -89,10 +89,10 @@ const done = job => until(async()=>{const s = await receipt(job); assert.ok(['qu
 const history = async () => (await api(timeline+'/messages',device)).messages;
 const replies = async () => (await history()).filter(m=>m.agent);
 
-let consent = false;
+let consent = false, typedToken = credential; // the operator pastes the token itself
 const h = await sessions({pkg,runtime:pathToFileURL(installed),sentinel:true,answerUI:(_w,e)=>{
   if (e.method==='confirm') return {confirmed:consent};
-  return {value:e.title.includes('origin') ? origin : e.placeholder};
+  return {value:e.title.includes('origin') ? origin : e.title.startsWith('Ferry AI token') ? typedToken : e.placeholder};
 }});
 const {first,second,wrappers,calls,logs,manager,tools,fakeInference,status} = h;
 const notices = () => logs.get(second).filter(e=>e.method==='notify').map(e=>e.message);
@@ -114,7 +114,8 @@ try {
   assert.equal(routes.length,0); assert.equal((await state()).online,false);
   consent = true; await web(second,'/ferry-connect');
   assert.deepEqual(decisions().slice(2).map(e=>e.method),['input','confirm','input']);
-  assert.equal(decisions().at(-1).placeholder,file); assert.match(notices().at(-1),/Connected\. Open Agent/);
+  assert.match(decisions().at(-1).title,/^Ferry AI token/); assert.equal(readFileSync(file,'utf8'),credential+'\n','typed token kept in the default private file');
+  assert.equal(statSync(file).mode & 0o7777,0o600); assert.match(notices().at(-1),/Connected\. Open Agent/);
   const registration = await state(); assert.equal(registration.online,true);
   const mediaV1 = registration.media_version === 1;
   await status(first,/not shared/); await status(second,/shared and selected/);
@@ -151,9 +152,9 @@ try {
   assert.ok(!notices().some(n=>/nothing will be replayed/i.test(n)),'no background notice');
   assert.deepEqual((await replies()).map(m=>m.text).sort(),[final,detail].sort());
   assert.ok(!calls.some(c=>c.input.includes('This waiting prompt must not run.')));
-  // Writing the regenerated token over the saved token file is enough: no /ferry-connect.
-  const decided = decisions().length;
-  writeFileSync(file,rotated.token);
+  // Pasting the regenerated token with /ferry-token is enough: no /ferry-connect or consent.
+  typedToken = rotated.token; await web(second,'/ferry-token');
+  assert.match(decisions().at(-1).title,/^Ferry AI token/); const decided = decisions().length;
   second.inner.agent.streamFunction = (m,c)=>fakeInference(second,m,c,replaced);
   await eventually(async()=>(await state()).online,'automatic reconnection with the regenerated token');
   const reconnected = await state(); assert.equal(reconnected.media_version,registration.media_version);
