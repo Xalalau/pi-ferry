@@ -5298,7 +5298,8 @@ test("Private file helpers publish owner-only contents and refuse unsafe or over
     assert.equal(readTelegramPrivateFile(path, 64), "{\"ok\":true}\n");
     const failure = (fn: () => unknown, expected: string) => assert.throws(fn, error => error instanceof TelegramPrivateFileError && error.failure === expected);
     failure(() => readTelegramPrivateFile(path, 4), "capacity");
-    rmSync(path); writeFileSync(path, "{}", { mode: 0o644 });
+    rmSync(path); writeFileSync(path, "{}", { mode: 0o600 });
+    chmodSync(path, 0o644); // The unsafe-read fixture must stay unsafe under umask 0077.
     failure(() => readTelegramPrivateFile(path, 64), "unsafe");
     rmSync(path); symlinkSync(join(dir, "elsewhere"), path);
     failure(() => readTelegramPrivateFile(path, 64), "unsafe");

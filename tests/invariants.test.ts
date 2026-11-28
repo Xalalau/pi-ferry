@@ -17,10 +17,6 @@ import { runNodeEval } from "./fixtures/node-eval.ts";
 import { createIntegrationShardSelector } from "./fixtures/shared.ts";
 
 const PROJECT_ROOT = process.cwd();
-const releaseWorkflowSource = readFileSync(
-  join(PROJECT_ROOT, ".github", "workflows", "release.yml"),
-  "utf8",
-);
 const validateWorkflowSource = readFileSync(
   join(PROJECT_ROOT, ".github", "workflows", "validate.yml"),
   "utf8",
@@ -71,7 +67,7 @@ test("Unreleased changelog respects the project release-entry budget", () => {
 });
 
 test("CI dependency installation has its own bounded timing phase without retry or failure suppression", () => {
-  for (const file of ["validate.yml", "recovery-diagnostics.yml", "release.yml"]) {
+  for (const file of ["validate.yml", "recovery-diagnostics.yml"]) {
     const source = readFileSync(join(PROJECT_ROOT, ".github", "workflows", file), "utf8");
     const install = source.match(/      - name: Install (?:exact )?dependencies\n((?:        [^\n]*\n)+)/u)?.[1];
     assert.ok(install, file);
@@ -963,54 +959,11 @@ test("CI build compiler entry cannot certify held body completion or publication
   }
 });
 
-test("Release CI validates exact tags and publishes through npm Trusted Publisher", () => {
-  assert.match(validateWorkflowSource, /^  workflow_call:$/m);
-  assert.match(
-    releaseWorkflowSource,
-    /uses: \.\/\.github\/workflows\/validate\.yml/,
-  );
-  assert.match(releaseWorkflowSource, /needs: validate/);
-  assert.match(
-    releaseWorkflowSource,
-    /group: release-\$\{\{ github\.ref_name \}\}/,
-  );
-  assert.match(releaseWorkflowSource, /HEAD\^\{commit\}/);
-  assert.match(
-    releaseWorkflowSource,
-    /refs\/tags\/\$\{tagName\}\^\{commit\}/,
-  );
-  assert.match(releaseWorkflowSource, /packageLock\.version !== version/);
-  assert.match(releaseWorkflowSource, /require npm >= 11\.5\.1/);
-  assert.match(
-    releaseWorkflowSource,
-    /npm view "\$PACKAGE_NAME@\$VERSION" --json version gitHead/,
-  );
-  assert.match(
-    releaseWorkflowSource,
-    /npm publish --access public --provenance/,
-  );
-  assert.match(
-    releaseWorkflowSource,
-    /npm pack "\$PACKAGE_NAME@\$VERSION" --dry-run --json/,
-  );
-  assert.match(releaseWorkflowSource, /\.\/dist\/pi-telegram\/index\.js/);
-  assert.match(releaseWorkflowSource, /\.\/dist\/skills/);
-  assert.match(releaseWorkflowSource, /dist\/index\.d\.ts/);
-  assert.match(releaseWorkflowSource, /dist\/skills\/telegram-bridge\/SKILL\.md/);
-  assert.match(
-    releaseWorkflowSource,
-    /gh release view[\s\S]*gh release edit[\s\S]*gh release create/,
-  );
-  assert.doesNotMatch(releaseWorkflowSource, /NPM_TOKEN|NODE_AUTH_TOKEN/);
-});
-
-test("Release CI keeps prerelease tags out of GitHub and npm latest", () => {
-  assert.match(releaseWorkflowSource, /npm publish --access public --provenance --tag \$\{\{ contains\(github\.ref_name, '-'\) && 'next' \|\| 'latest' \}\}/);
-  const commands = [...releaseWorkflowSource.matchAll(/gh release (?:edit|create) "\$TAG_NAME"[\s\S]*?(?=\n\s*(?:else|fi)\b)/gu)];
-  assert.equal(commands.length, 2, "Both existing and new releases must retain the same tag classification");
-  for (const [command] of commands) {
-    assert.match(command, /--prerelease=\$\{\{ contains\(github\.ref_name, '-'\) \}\}/);
-    assert.match(command, /--latest=\$\{\{ !contains\(github\.ref_name, '-'\) \}\}/);
+test("The fork has no publication workflow and cannot publish its upstream package name", () => {
+  assert.equal(JSON.parse(readFileSync(join(PROJECT_ROOT, "package.json"), "utf8")).private, true);
+  const workflows = join(PROJECT_ROOT, ".github", "workflows");
+  for (const name of readdirSync(workflows)) {
+    assert.doesNotMatch(readFileSync(join(workflows, name), "utf8"), /npm publish|gh release (?:create|edit)/u);
   }
 });
 
