@@ -1,0 +1,81 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { randomBytes } from 'node:crypto';
+import { setTimeout as delay } from 'node:timers/promises';
+import { runWorker } from '../worker.mjs';
+import { createControls } from '../controls.mjs';
+import { controlCommand } from '../views.mjs';
+const key=()=>randomBytes(16).toString('hex');
+
+// In-memory Ferry protocol fixture. Simulates receipts/claim classes, never a Telegram update stream.
+function run(pi, t, ack = async () => {}) {
+  const jobs=[], receipts=new Map(), claims=[], stop=new AbortController();
+  let claimedControl;
+  const done=runWorker({pi, signal:stop.signal,interval:1, transport:{
+    async claim(data) {
+      assert.equal(data.controls_version,2); claims.push(data);
+      const i=jobs.findIndex(({job})=>!claimedControl && (!data.busy || job.kind==='command' && job.text!=='/continue'));
+      const r=i===-1?{job:null,queue_count:0}:jobs.splice(i,1)[0];
+      if (r.job?.kind==='command' && r.job.text!=='/continue') claimedControl=r.job.id;
+      return {generation:'test',...r};
+    }, async result(data) {
+      const r=receipts.get(data.id); assert.equal(r.lease,data.lease); assert.equal(data.generation,'test');
+      if (data.id===claimedControl) claimedControl=undefined;
+      r.resolve(data); await ack(data); return {message_id:key()};
+    },
+  }});
+  t.after(async()=>{stop.abort();await done;});
+  return {claims, submit(text,{kind='command',queued=0,cleared}={}) {
+    const id=key(),lease=key(), receipt=Promise.withResolvers(); receipts.set(id,{...receipt,lease});
+    jobs.push({job:{id,lease,kind,text},queue_count:queued,cleared_count:cleared}); return Promise.race([receipt.promise,done.then(()=>assert.fail('worker exited early'))]);
+  }};
+}
+
+test('wire: continuation uses native literal and exclusive turn lane; next never invents a turn; clear is server-only', {timeout:4000},async t=>{
+  const started=Promise.withResolvers(); let aborts=0, busy=false, selected='fixture-session'; const inputs=[];
+  const pi={info:()=>({id:selected}), state:()=>selected===null?'detached':busy?'busy':'idle',
+    async disconnect(){selected=null;}, async run(text,signal){
+      inputs.push(text);
+      if (text==='continue') {busy=true;started.resolve();await new Promise(ok=>signal.addEventListener('abort',ok,{once:true}));busy=false;aborts++;return {text:'interrupted',error:true,interrupted:true};}
+      return {text:'OK'};
+    }};
+  const {submit,claims}=run(pi,t); const continuation=submit('/continue'); await started.promise;
+  assert.match((await submit('/next',{queued:0})).text,/empty/); assert.equal(aborts,0);
+  const queue=await submit('/queue',{queued:1});assert.ok(queue.inline_keyboard.flat().some(b=>b.command==='/queue clear'));
+  assert.match((await submit('/queue clear',{cleared:1})).text,/Cleared waiting turns: 1/);assert.equal(aborts,0);
+  assert.match((await submit('/new',{queued:1})).text,/Idle session/);
+  assert.match((await submit('/next',{queued:1})).text,/Local turn interrupted/); assert.ok((await continuation).error);assert.equal(aborts,1);
+  await submit('next admitted prompt',{kind:'prompt'}); assert.deepEqual(inputs,['continue','next admitted prompt']);
+  assert.match((await submit('/stop')).text,/not reported/); assert.match((await submit('/stop',{cleared:0})).text,/Cleared waiting turns: 0/);
+  await submit('/disconnect'); assert.match((await submit('/continue')).text,/No selected/); assert.ok((await submit('/new',{kind:'prompt'})).error);
+  assert.equal(inputs.length,2); assert.ok(claims.some(c=>c.busy));assert.equal(new Set(claims.map(c=>c.client_id)).size,1);
+});
+
+test('settled publication in flight is not redispatched or mistaken for an overlapping command', {timeout:4000}, async t=>{
+  const gate=Promise.withResolvers(); let first=true;
+  const {submit,claims}=run({info:()=>({}),state:()=> 'idle'},t, async()=>{if(first){first=false;await gate.promise;}});
+  assert.match((await submit('/help')).text,/\/sessions/); const later=submit('/queue');
+  await delay(8);assert.ok(claims.some(c=>c.busy));gate.resolve();assert.match((await later).text,/Waiting turns/);
+});
+
+test('source split: model prompt that resembles /pick is always literal; spent/foreign/expired references are not executable',async()=>{
+  let id='fixture-a',now=0,writes=0;const pi={state:()=> 'idle',info:()=>({id}),createSession(){writes++;id='fixture-new';}};
+  const c=createControls(pi,{now:()=>now});const ctx={signal:new AbortController().signal,busy:false,queued:0};
+  const v=await c.command('/new',ctx), cmd=v.inline_keyboard[0][0].command;
+  const menu=()=>c.finalMenu({text:'model answer',inline_keyboard:[[{text:'Choose',prompt:cmd}]]},id).inline_keyboard[0][0];
+  const cell=menu();assert.deepEqual(Object.keys(cell).sort(),['prompt','text']);assert.notEqual(cell.prompt,cmd);
+  assert.equal(c.followUp(cell.prompt),cmd);assert.equal(c.followUp(cell.prompt),undefined);assert.equal(writes,0);
+  const older=menu(), newer=menu();assert.equal(c.followUp(older.prompt),cmd);assert.equal(c.followUp(newer.prompt),cmd);
+  const bounded=menu();for(let i=0;i<64;i++)menu();assert.equal(c.followUp(bounded.prompt),undefined);
+  const stillLiteral=menu(), expired=menu();
+  now=300000; // Native controls: five minutes. Model prompts: 24h, never executable commands.
+  assert.ok((await c.command(cmd,ctx)).error);assert.equal(c.followUp(stillLiteral.prompt),cmd);assert.equal(writes,0);
+  now=86400000;assert.equal(c.followUp(expired.prompt),undefined);
+  const swapped=menu();id='fixture-b';assert.equal(c.followUp(swapped.prompt),undefined);assert.equal(c.followUp(cmd),undefined);
+});
+
+test('strict command claims mirror the negotiated wire, no hidden name discovery or command coercion',()=>{
+  for(const bad of ['/pick '+key(),'/model@bot',' /stop','/STOP','/stop\n','/queue  clear','/name x\u2028/stop',
+    '/sessions 1000','/sessions page 000','/sessions 0','/settings voice','/model local\u00a0id','/name '+'é'.repeat(41)]) assert.equal(controlCommand(bad),undefined,bad);
+  for(const ok of ['/name Name with spaces','/sessions page 999','/sessions 0a1bcdef','/model local:tiny','/thinking max','/queue clear','/compact']) assert.ok(controlCommand(ok),ok);
+});

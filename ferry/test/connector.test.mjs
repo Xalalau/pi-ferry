@@ -33,7 +33,8 @@ test('explicit origins and operator-only regular credential', async t => {
 
 test('fork command/markup and final-only text projection', () => {
   assert.equal(commandName(' /StAtUs '), 'status');
-  for (const bad of ['/stop@bot', '/stop arg', '/model', '/', 'hello']) assert.equal(commandName(bad), undefined);
+  assert.equal(commandName('/model'), 'model');
+  for (const bad of ['/stop@bot', '/stop arg', '/', 'hello']) assert.equal(commandName(bad), undefined);
   const reply = finalReply(message(firstAnswer));
   assert.deepEqual(reply, { text: 'Done.', inline_keyboard: [[{ text: 'Details', prompt: 'Show details' }, { text: 'Shorter', prompt: 'Make it shorter' }]] });
   assert.deepEqual(finalReply(message('Answer.\n```telegram_button\n{More|Explain}\n```')), { text: 'Answer.', inline_keyboard: [[{ text: 'More', prompt: 'Explain' }]] });
@@ -84,14 +85,20 @@ test('SDK + mock Ferry: menu without inference, final, one follow-up, busy contr
   };
   const result = async job => { await until(() => results.some(r => r.id === job.id)); const r = results.find(r => r.id === job.id); assert.equal(r.lease, job.lease); return r; };
   const status = await result(enqueue('command', '/status')); assert.match(status.text, /idle/); assert.equal(model.calls.length, 0);
-  const menu = await result(enqueue('action', status.inline_keyboard.flat().find(b => b.text === 'Help').prompt));
-  assert.match(menu.text, /\/abort/); assert.equal(model.calls.length, 0);
+  const queueCell = status.inline_keyboard.flat().find(b => /Queue/.test(b.text));
+  assert.equal(queueCell.command, '/queue'); assert.ok(!Object.hasOwn(queueCell,'prompt'));
+  const menu = await result(enqueue('command', queueCell.command)); assert.match(menu.text, /Waiting turns/i);
+  assert.match((await result(enqueue('command','/help'))).text, /\/sessions/); assert.equal(model.calls.length, 0);
   const answer = await result(enqueue('prompt', '/unknown-literal')); assert.equal(answer.text, 'Done.');
   assert.equal(answer.inline_keyboard[0][1].text, 'Shorter'); assert.equal(textOf(model.calls[0].messages.at(-1)), '/unknown-literal');
   const short = await result(enqueue('action', answer.inline_keyboard[0][1].prompt)); assert.equal(short.text, 'Short answer.');
   assert.ok(model.calls[1].messages.some(m => m.role === 'user' && textOf(m) === '/unknown-literal'));
   // Even command-looking resolved button text is just a normal user turn, never abort authority.
-  assert.equal((await result(enqueue('action', '/stop'))).text, 'Done.'); assert.equal(model.calls.length, 3);
+  assert.equal((await result(enqueue('action', '/stop'))).error, true, 'an unoffered action cannot run');
+  const mimic = await result(enqueue('prompt', 'fixture:offer-stop-string'));
+  const offered = mimic.inline_keyboard.flat()[0]; assert.ok(!Object.hasOwn(offered,'command'));
+  assert.equal((await result(enqueue('action', offered.prompt))).text, 'Done.');
+  assert.equal(textOf(model.calls.at(-1).messages.at(-1)), '/stop'); assert.equal(model.calls.length, 4);
   for (const name of ['abort', 'stop']) {
     const prev = model.calls.length, hold = enqueue('prompt', 'fixture:hold'); await until(() => model.calls.length === prev + 1);
     assert.match((await result(enqueue('command', '/status'))).text, /busy/);

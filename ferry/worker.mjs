@@ -1,9 +1,9 @@
-// One poll owner, one exclusive model turn, independent reads/controls while busy.
-// Zones: Ferry admission, generation/lease and cancellation fencing.
+// One poll owner, one exclusive model turn. Zones: Ferry admission, lease/cancellation fencing.
 import { randomBytes } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { credentialLike } from './local.mjs';
-import { commandName, failure, maxTextBytes, menuPrefix, readOnlyView } from './views.mjs';
+import { failure, maxTextBytes } from './views.mjs';
+import { createControls } from './controls.mjs';
 
 const opaque = value => typeof value === 'string' && value.length > 0 && value.length <= 256 && !/[^!-~]/.test(value);
 const hexId = () => randomBytes(16).toString('hex');
@@ -16,9 +16,8 @@ function validJob(job) {
 export async function runWorker({ transport, pi, signal, interval = 500 }) {
   const client_id = hexId(), stopped = new AbortController();
   const live = AbortSignal.any([signal, stopped.signal]);
-  const seen = new Set();
-  const menu = new Map(['status', 'queue', 'help'].map(name => [menuPrefix + hexId(), name]));
-  let generation, active, lost;
+  const seen = new Set(), controls = createControls(pi);
+  let generation, active, control, lost;
   const fail = () => { lost = true; stopped.abort(); };
   const publish = async (fence, result) => {
     live.throwIfAborted();
@@ -27,46 +26,55 @@ export async function runWorker({ transport, pi, signal, interval = 500 }) {
   };
   try {
     while (!live.aborted) {
-      const busy = !!active;
-      const claim = await transport.claim({ client_id, busy }, live);
+      const busy = !!(active || control);
+      const claim = await transport.claim({ client_id, busy, controls_version: 2 }, live);
       live.throwIfAborted();
       if (!opaque(claim?.generation) || (generation && claim.generation !== generation) || !Number.isSafeInteger(claim.queue_count) || claim.queue_count < 0) throw new Error('Invalid or changed binding.');
       generation = claim.generation;
       const job = claim.job;
       if (job !== null) {
         if (!validJob(job) || seen.has(job.id) || seen.size >= 4096) throw new Error('Invalid or repeated claim.');
-        seen.add(job.id); // Never forget and redispatch inside this activation, even under a new lease.
+        seen.add(job.id);
         const fence = { client_id, generation, id: job.id, lease: job.lease };
-        const readOnlyClick = job.kind === 'action' && job.text.startsWith(menuPrefix);
-        if (job.kind === 'command' || readOnlyClick) {
-          const name = readOnlyClick ? menu.get(job.text) : commandName(job.text);
-          let result = readOnlyView(name, menu, pi.state(), !!active, claim.queue_count);
-          if (!readOnlyClick && (name === 'abort' || name === 'stop')) {
-            // Waiting work is Ferry's lane; /stop clears it server-side. Never clear an SDK/global queue.
-            const turn = active;
-            let text = 'No active local turn to interrupt.';
-            if (turn?.running) {
-              turn.cancel.abort();
-              await turn.done;
-              text = turn.interrupted ? 'Local turn interrupted.' : 'Local turn settled; interruption not confirmed.';
-            }
-            const cleared = Number.isSafeInteger(claim.cleared_count) && claim.cleared_count >= 0 ? `Cleared waiting turns: ${claim.cleared_count}.` : 'Cleared count not reported by Ferry.';
-            result = { text: `${text} ${name === 'abort' ? 'Waiting turns kept.' : cleared} Waiting at claim: ${claim.queue_count}.` };
-          }
-          await publish(fence, result ?? failure('Unsupported command or expired menu.'));
+        const continuation = job.kind === 'command' && job.text === '/continue';
+        if (control) {
+          // A result may have committed on Ferry while its ACK is still in flight. Drain
+          // that exact publication, never dispatch the new claim on an unknown outcome.
+          if (!control.publishing) throw Error('Overlapping control claim refused.');
+          await control.done; live.throwIfAborted();
+        }
+        if (job.kind === 'command' && !continuation) {
+          // Long directory operations/manual compaction must not stop heartbeats. The
+          // server serializes claimed commands; no other work may start behind this one.
+          const turn = active;
+          const interrupt = async () => {
+            if (!turn || active !== turn || !turn.running || controls.currentId() !== turn.origin) return 'No active local turn to interrupt.';
+            turn.cancel.abort(); await turn.done;
+            return turn.interrupted ? 'Local turn interrupted.' : 'Local turn settled; interruption not confirmed.';
+          };
+          const op = control = { publishing: false };
+          op.done = controls.command(job.text, { busy: !!turn, queued: claim.queue_count, cleared: claim.cleared_count, signal: live, interrupt })
+            .then(result => { op.publishing = true; return publish(fence, result); }).catch(fail).finally(() => { if (control === op) control = undefined; });
         } else {
-          if (busy || active || pi.state() !== 'idle') throw new Error('Overlapping prompt claim refused.');
-          const turn = { cancel: new AbortController(), running: true, interrupted: false };
-          active = turn;
-          turn.done = (async () => {
-            let result;
-            try { result = await pi.run(job.text, AbortSignal.any([live, turn.cancel.signal])); }
-            catch { result = failure('Local model unavailable; turn was not retried.'); }
-            turn.running = false;
-            const { interrupted, ...publication } = result;
-            turn.interrupted = turn.cancel.signal.aborted && interrupted === true;
-            if (active === turn && !live.aborted) await publish(fence, publication);
-          })().catch(fail).finally(() => { if (active === turn) active = undefined; });
+          if (busy || active) throw Error('Overlapping prompt claim refused.');
+          const state = pi.state();
+          const prompt = job.kind === 'action' ? controls.followUp(job.text) : continuation ? 'continue' : job.text;
+          if (state !== 'idle' || !prompt) {
+            await publish(fence, failure(state === 'detached' ? 'No selected session. Use /sessions or /new.' : 'Session unavailable or follow-up expired.'));
+          } else {
+            controls.beforeTurn();
+            const turn = { cancel: new AbortController(), running: true, interrupted: false, origin: controls.currentId() };
+            active = turn;
+            turn.done = (async () => {
+              let result;
+              const input = controls.turnText(prompt);
+              try { result = Buffer.byteLength(input) <= maxTextBytes ? await pi.run(input, AbortSignal.any([live, turn.cancel.signal])) : failure('Turn exceeds the input limit.'); }
+              catch { result = failure('Local model unavailable; turn was not retried.'); }
+              turn.running = false;
+              turn.interrupted = turn.cancel.signal.aborted && result.interrupted === true;
+              if (active === turn && !live.aborted) await publish(fence, turn.origin === controls.currentId() ? controls.finalMenu(result, turn.origin) : failure('Session changed; answer withheld.'));
+            })().catch(fail).finally(() => { if (active === turn) active = undefined; });
+          }
         }
       }
       await delay(interval, undefined, { signal: live });
@@ -75,7 +83,7 @@ export async function runWorker({ transport, pi, signal, interval = 500 }) {
     if (!signal.aborted && !lost) throw error;
   } finally {
     stopped.abort();
-    await active?.done;
+    await Promise.all([active?.done, control?.done]);
   }
-  if (lost) throw new Error('Publication outcome unknown.');
+  if (lost && !signal.aborted) throw new Error('Publication outcome unknown.');
 }

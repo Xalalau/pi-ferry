@@ -23,7 +23,8 @@ export async function startModel({ record = true } = {}) {
     const chunk = (delta, finish_reason) => 'data: ' + JSON.stringify({ id: 'fixture-turn', model: 'fixture', object: 'chat.completion.chunk', choices: [{ index: 0, delta, finish_reason }] }) + '\n\n';
     res.write(chunk({ role: 'assistant', reasoning_content: 'fixture-hidden-reasoning' }, null));
     if (text === 'fixture:hold') return; // Until abort/close, for control tests.
-    const answer = text === 'Make it shorter' ? 'Short answer.' : text === 'Show details' ? 'Detailed answer.' : firstAnswer;
+    const answer = text === 'fixture:offer-stop-string' ? 'Example.\n<!-- telegram_button [[{Literal slash|/stop}]] -->' :
+      text === 'Make it shorter' ? 'Short answer.' : text === 'Show details' ? 'Detailed answer.' : firstAnswer;
     res.end(chunk({ content: answer }, null) + chunk({}, 'stop') + 'data: [DONE]\n\n');
   });
   await new Promise((ok, fail) => { server.once('error', fail); server.listen(0, '127.0.0.1', ok); });
