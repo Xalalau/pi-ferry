@@ -8,6 +8,7 @@ import { credentialLike } from './local.mjs';
 import { maxTextBytes } from './views.mjs';
 import { stageMedia, TranscriptionUnavailable } from './media-stage.mjs';
 import { createFerryVoiceSession } from './voice.mjs';
+import { diagnose, sameModel } from './live-pi-turn.mjs';
 
 const compactLocalNotice = 'Ferry did not start compaction. When this session is idle, open it in Pi Web and run Pi’s native /compact locally.';
 const refuse = () => { throw Error('Live Pi operation unavailable or no longer authorized.'); };
@@ -154,11 +155,19 @@ export function createLivePiSession({ findLive, createRegular, refreshIndex, arc
       snap.run.streaming === false && snap.run.running === ownPrompt && snap.run.runningTools === 0 && snap.run.retrying === false && snap.run.compacting === false &&
       s.w.isRunning() === ownPrompt && s.inner.isIdle === true;
   }
-  const commandStamp = s => { const c = s.w.getDebugSnapshot().lastCommand; return c ? `${c.at}/${c.type}` : null; };
+  // Web records every RPC command (except get_state) as its last command. An open Pi
+  // Web tab reading stats, tools or commands, or answering a dialog, is not a writer;
+  // any other command since the checkpoint is.
+  const readOnlyCommands = new Set(['get_state', 'get_commands', 'get_last_assistant_text', 'get_session_stats', 'get_tools', 'extension_ui_input', 'extension_ui_response']);
+  const commandWatch = s => {
+    const read = () => { const c = s.w.getDebugSnapshot().lastCommand; return c ? { stamp: `${c.at}/${c.type}`, type: c.type } : { stamp: null }; };
+    let seen = read().stamp;
+    return () => { const c = read(); if (c.stamp === seen) return true; if (readOnlyCommands.has(c.type)) { seen = c.stamp; return true; } return false; };
+  };
   const checkpoint = s => {
     if (!s) return () => true;
-    const leaf = s.sm.getLeafId(), model = s.inner.model, stamp = commandStamp(s);
-    return () => idle(s) && s.sm.getLeafId() === leaf && s.inner.model === model && commandStamp(s) === stamp;
+    const leaf = s.sm.getLeafId(), model = s.inner.model, commands = commandWatch(s);
+    return () => idle(s) && s.sm.getLeafId() === leaf && sameModel(s.inner.model, model) && commands();
   };
   function state() {
     if (closed) return 'unavailable';
@@ -371,13 +380,19 @@ export function createLivePiSession({ findLive, createRegular, refreshIndex, arc
     compactLocalNotice,
     compact: async () => { throw Error(compactLocalNotice); },
     // `progress` is the worker's display-only reporter for this claimed model turn.
-    run: (text, signal, mediaJob, progress) => exclusive(op => withPromptAdmission(op, async s => {
+    run: (text, signal, mediaJob, progress) => exclusive(async op => {
+      // Like a Web prompt, let this session's MCP servers finish connecting first, so a
+      // Ferry turn right after a Pi Web restart gets the same tools and prompt head.
+      if (typeof op.source?.w.prepareMcpForRun === 'function') { check(await op.source.w.prepareMcpForRun(op.signal) === true && op.current()); }
+      return withPromptAdmission(op, async s => {
       check(typeof text === 'string' && (text.trim() || mediaJob?.attachments?.length) && text.isWellFormed() && Buffer.byteLength(text) <= maxTextBytes && !credentialLike(text));
-      const model = s.inner.model, stamp = commandStamp(s);
+      const model = s.inner.model, commands = commandWatch(s);
       const current = op.observe = () => {
-        const ok = op.current() && s.inner.model === model && noWebWriter(s, s.w.getDebugSnapshot()) && commandStamp(s) === stamp;
-        if (!ok) op.cancel.abort(); // Latch observed contamination; don't accept a later idle snapshot as proof.
-        return ok;
+        const reason = !op.current() ? 'session grant or operation ended' : !sameModel(s.inner.model, model) ? 'model changed' :
+          !noWebWriter(s, s.w.getDebugSnapshot()) ? 'a Pi Web writer is active' : !commands() ? 'a Pi Web command ran' : '';
+        if (reason && !op.cancel.signal.aborted) diagnose('Ferry turn cancelled', reason);
+        if (reason) op.cancel.abort(); // Latch observed contamination; don't accept a later idle snapshot as proof.
+        return !reason;
       };
       const unchanged = checkpoint(s), preflight = () => check(current() && !op.signal.aborted && unchanged());
       let stage, voice, unobserve;
@@ -420,7 +435,7 @@ export function createLivePiSession({ findLive, createRegular, refreshIndex, arc
         }
         throw error;
       } finally { unobserve?.(); voice?.close(); await stage?.close(); }
-    }), false, signal),
+    }); }, false, signal),
     close() {
       if (closed) return;
       closed = true; operation?.cancel.abort();

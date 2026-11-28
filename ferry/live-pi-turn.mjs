@@ -8,6 +8,10 @@ import { failure, finalReply, maxTextBytes } from './views.mjs';
 const withheld = () => failure('No confirmed shared Pi answer.');
 const unconfirmed = () => failure('Answer withheld; Pi interruption not confirmed.');
 function requireProof(value) { if (!value) throw Error('Unconfirmed turn.'); }
+// A registry refresh can replace the model object; the selection is provider and ID.
+export const sameModel = (a, b) => a === b || (!!a && !!b && a.provider === b.provider && a.id === b.id);
+// Redacted, fixed-vocabulary diagnostics for operators (docker logs); never content.
+export const diagnose = (what, detail) => { try { console.error(`[pi-ferry] ${what}${detail ? `: ${detail}` : ''}`); } catch { /* never into Pi */ } };
 
 // A Responses model can include commentary *and* final_answer text in the same
 // stopped assistant message. Never copy signatures, tool arguments or thinking.
@@ -56,19 +60,24 @@ export async function runLivePiTurn(wrapper, text, signal, isCurrent, media, voi
     const { inner, sessionId } = wrapper, { agent, sessionManager, model, thinkingLevel } = inner;
     const current = () => isCurrent() === true && wrapper.isAlive() === true && wrapper.inner === inner &&
       !!sessionId && wrapper.sessionId === sessionId && inner.sessionId === sessionId && inner.agent === agent &&
-      inner.sessionManager === sessionManager && inner.model === model && inner.thinkingLevel === thinkingLevel &&
+      inner.sessionManager === sessionManager && sameModel(inner.model, model) && inner.thinkingLevel === thinkingLevel &&
       wrapper.isChatOnly() === false && wrapper.hasSuppressedCompletionNotifications() === false;
-    function uncontested(idle = false) {
-      if (!current()) return false;
+    let why = '';
+    function uncontested(idle = false, compacting = false) {
+      if (!current()) { why = 'session identity, model or thinking level changed'; return false; }
       const { run } = wrapper.getDebugSnapshot();
       // Our direct SDK dispatch does NOT increment Web's prompt/mutation counters.
       // pendingPrompts alone misses the first competing Web prompt. Conversely,
       // streaming/runningTools during our turn are normal; do not disable tools.
-      return run.promptRunning === false && run.pendingPrompts === 0 && run.mutatingCommands === 0 &&
-        run.replacement === null && run.waitingForMcp === false && run.queuedMessages === 0 &&
-        run.bashRunning === false && run.compacting === false && run.retrying === false && inner.hasPendingBashMessages === false &&
-        inner.pendingMessageCount === 0 && agent.hasQueuedMessages() === false &&
-        (!idle || (wrapper.isRunning() === false && inner.isIdle === true && run.runningTools === 0 && agent.signal === undefined));
+      // Pi's own automatic compaction inside our run is part of the turn.
+      const checks = { webPrompt: run.promptRunning === false && run.pendingPrompts === 0, webCommand: run.mutatingCommands === 0,
+        replacement: run.replacement === null, mcpWait: run.waitingForMcp === false, queued: run.queuedMessages === 0 &&
+        inner.pendingMessageCount === 0 && agent.hasQueuedMessages() === false, bash: run.bashRunning === false && inner.hasPendingBashMessages === false,
+        compacting: compacting || run.compacting === false, retrying: run.retrying === false,
+        idle: !idle || (wrapper.isRunning() === false && inner.isIdle === true && run.runningTools === 0 && agent.signal === undefined) };
+      const failed = Object.keys(checks).filter(k => !checks[k]);
+      if (failed.length) why = `contested: ${failed.join(', ')}`;
+      return !failed.length;
     }
     requireProof(uncontested(true));
     const base = sessionManager.getLeafId(), nonce = randomUUID();
@@ -84,7 +93,7 @@ export async function runLivePiTurn(wrapper, text, signal, isCurrent, media, voi
     let runSignal, source, context, open, assistant, turnOpen = false, ended = false, settled = false, issuedAbort = false;
     let invalid = false, wake;
     const abandon = new Promise(resolve => { wake = resolve; });
-    function refuse() { invalid = true; wake(false); }
+    function refuse(reason) { if (!invalid) diagnose('Ferry turn withheld', reason || why || 'unexpected event'); invalid = true; wake(false); }
     function report(event) {
       if (!progress || invalid || !source) return;
       try { progress.feed(event); } catch { /* Never into Pi. */ }
@@ -109,10 +118,23 @@ export async function runLivePiTurn(wrapper, text, signal, isCurrent, media, voi
       return id === base && i === 0;
     }
 
+    let compaction = false; // inside Pi's automatic (non-retry) compaction of this run
     function observe(event) {
       if (invalid) return;
       try {
-        requireProof(uncontested());
+        why = '';
+        // Automatic threshold compaction before the run (preparing it) or after its final
+        // answer (before settlement) is Pi's own work on this session, not another writer.
+        if (event.type === 'compaction_start') {
+          requireProof(!compaction && !open && !turnOpen && uncontested(false, true)); compaction = true; return;
+        }
+        if (event.type === 'compaction_end') {
+          requireProof(compaction && event.willRetry !== true && uncontested(false, true)); compaction = false;
+          const e = sessionManager.getLeafEntry();
+          if (event.result && !event.aborted) { requireProof(e?.type === 'compaction'); metadata.add(e); }
+          return;
+        }
+        requireProof(!compaction && uncontested());
         // Per the SessionManager projection these entries carry no model input.
         // Web progress/delivery metadata is not a second prompt; a custom_MESSAGE,
         // context edit, compaction, changed settings, or unknown event is different.
@@ -198,10 +220,10 @@ export async function runLivePiTurn(wrapper, text, signal, isCurrent, media, voi
               event.messages.length === seen.length && seen.every((msg, i) => msg === event.messages[i]));
             ended = true;
             break;
-          default: refuse(); // queue changes, retry, compaction, boundary drafts, bash, unknown work
+          default: refuse(`unexpected ${String(event.type).slice(0, 40)}`); // queue changes, retry, boundary drafts, bash, unknown work
         }
         report(event);
-      } catch { refuse(); } // This listener must never throw into Pi or hold its event loop.
+      } catch { refuse(why || `unexpected ${String(event?.type).slice(0, 40)}`); } // This listener must never throw into Pi or hold its event loop.
     }
     onStop = () => {
       try {

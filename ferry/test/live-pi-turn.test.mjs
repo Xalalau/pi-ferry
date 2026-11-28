@@ -54,9 +54,16 @@ function fixture() {
   }
   function start() { owner = new AbortController(); emit('agent_start'); emit('turn_start'); }
   function source() { message(sent); }
-  function end(m = answer(), messages = observed, willRetry = false) {
+  function end(m = answer(), messages = observed, willRetry = false, beforeSettle) {
     message(m); emit('turn_end', { message: m, toolResults: [] }); emit('agent_end', { messages, willRetry });
-    owner = undefined; inner.isIdle = true; emit('agent_settled', { aborted: false }); dispatch.resolve();
+    owner = undefined; beforeSettle?.(); inner.isIdle = true; emit('agent_settled', { aborted: false }); dispatch.resolve();
+  }
+  // Pi's automatic threshold compaction: minutes of summarization, then a compaction entry.
+  function compact(fields = {}) {
+    run.compacting = true; emit('compaction_start', { reason: 'threshold' });
+    const result = fields.aborted ? undefined : { summary: 'summary' };
+    if (result) append({ type: 'compaction', summary: 'summary' });
+    run.compacting = false; emit('compaction_end', { reason: 'threshold', result, aborted: false, willRetry: false, ...fields });
   }
   // An assistant message streamed as Pi does: start, updates, then the final object.
   function streamed(final, partials) {
@@ -65,7 +72,7 @@ function fixture() {
     emit('message_end', { message: final }); observed.push(final); append({ type: 'message', message: final });
   }
   return { w, inner, run, stop, streamed, send: (text = '/literal',media,progress) => runLivePiTurn(w, text, stop.signal, () => current,media,undefined,progress), dispatch, emit,
-    append, message, start, source, end, get sent() { return sent; }, get signal() { return agent.signal; },
+    append, message, start, source, end, compact, get sent() { return sent; }, get signal() { return agent.signal; },
     stale: () => { current = false; }, replaceSignal: () => { owner = new AbortController(); }, queue: () => { queued = true; },
     assertDone(count = 1, cancelled = 0) { assert.equal(dispatchCount, count); assert.equal(aborts, cancelled);
       assert.equal(historyRead, false); assert.equal(listener, undefined); } };
@@ -115,6 +122,23 @@ test('foreign source/queue/retry/recovery/events cannot lend an answer or abort 
     f => f.dispatch.resolve()]) {
     const f = fixture(), result = f.send(); f.start(); f.source(); finish(f); rejected(await result); f.assertDone();
   }
+});
+
+test('Pi auto-compaction before the run or after the final answer is part of the turn; a compaction that retries or interrupts is not', async () => {
+  const before = fixture(), first = before.send(); before.compact(); before.start(); before.source(); before.end(answer('after compaction'));
+  assert.deepEqual(await first, { text: 'after compaction' }); before.assertDone();
+  const after = fixture(), second = after.send(); after.start(); after.source(); after.end(answer('compacted later'), undefined, false, () => after.compact());
+  assert.deepEqual(await second, { text: 'compacted later' }); after.assertDone();
+  const failed = fixture(), third = failed.send(); failed.compact({ aborted: true }); failed.start(); failed.source(); failed.end(answer('no summary'));
+  assert.deepEqual(await third, { text: 'no summary' }); failed.assertDone();
+  for (const bad of [f => f.compact({ willRetry: true }), f => { f.start(); f.source(); f.compact(); }, f => { f.emit('compaction_start'); f.emit('compaction_start'); },
+    f => { f.emit('compaction_end', { result: {}, aborted: false, willRetry: false }); }]) {
+    const f = fixture(), result = f.send(); bad(f); if (!f.signal) f.start(); f.source(); f.end(answer('private')); rejected(await result); f.assertDone();
+  }
+  // A registry refresh that replaces the model object with the same selection is not a change.
+  const refreshed = fixture(), fourth = refreshed.send(); refreshed.start(); refreshed.source();
+  refreshed.inner.model = { id: 'fixture', provider: 'fixture' }; refreshed.end(answer('same model'));
+  assert.deepEqual(await fourth, { text: 'same model' }); refreshed.assertDone();
 });
 
 // The extension's hidden instructions: one `ferry.context` custom message that

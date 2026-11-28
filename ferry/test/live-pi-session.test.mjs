@@ -403,3 +403,33 @@ test('exact run result, scoped interruption, observed foreign race, revocation a
     assert.equal(w.locked,false); pi.close(); assert.equal(passed.current(),false);
   }
 });
+
+test('an open Pi Web tab reading stats, tools or commands does not cancel a Ferry turn; a Web write does', async () => {
+  for (const [command, cancels] of [['get_session_stats', false], ['get_tools', false], ['get_commands', false], ['extension_ui_response', false],
+    ['set_session_name', true], ['prompt', true], ['set_model', true]]) {
+    const started = Promise.withResolvers(), finish = Promise.withResolvers();
+    const { pi, share } = fixture({ async runTurn(w, text, signal, current) {
+      started.resolve({ w, current }); await finish.promise; return signal.aborted || !current() ? { text: 'withheld', error: true } : { text: 'answer' };
+    } });
+    const w = share('turn-pi-0001'); pi.attachPublished(w);
+    const reply = pi.run('hello', signal());
+    const { current } = await started.promise; assert.equal(current(), true);
+    w.snap.lastCommand = { type: command, at: 1 }; // what the open tab just sent
+    // A model object refreshed from the registry with the same selection is not a change either.
+    w.inner.model = { provider: w.inner.model.provider, id: w.inner.model.id, reasoning: true };
+    assert.equal(pi.state(), 'busy'); assert.equal(current(), !cancels, command);
+    finish.resolve();
+    if (cancels) await assert.rejects(reply); else assert.deepEqual(await reply.catch(e => { throw Error(`${command}: ${e.message}`); }), { text: 'answer' });
+    pi.close();
+  }
+});
+
+test('a Ferry turn waits for the session MCP servers like a Web prompt; a failed or stopped wait dispatches nothing', async () => {
+  for (const ready of [true, false]) {
+    const order = [], { pi, share } = fixture({ async runTurn() { order.push('turn'); return { text: 'answer' }; } });
+    const w = share('mcp-pi-0001'); pi.attachPublished(w);
+    w.prepareMcpForRun = async s => { assert.ok(s instanceof AbortSignal); order.push('mcp'); await tick(); return ready; };
+    if (ready) assert.deepEqual(await pi.run('hello', signal()), { text: 'answer' }); else await assert.rejects(pi.run('hello', signal()));
+    assert.deepEqual(order, ready ? ['mcp', 'turn'] : ['mcp']); pi.close();
+  }
+});

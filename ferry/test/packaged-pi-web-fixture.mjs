@@ -164,11 +164,11 @@ try {
   const fresh = await invoke('prompt','Answer this new prompt on the replacement activation.');
   await until(()=>cut,'real result 200 held at the TCP boundary'); await done(fresh);
   await web(first,'Private Web turn during held acknowledgement.');
-  // A lost acknowledgement ends that activation; the receiver re-registers a fresh client
-  // once Ferry's heartbeat window passes, and the published answer is never sent twice.
-  cut(); await eventually(async()=>!(await state()).online,'lost ACK ended the activation');
-  await eventually(async()=>(await state()).online,'re-registration after the lost acknowledgement');
-  assert.equal(results(),before+1); assert.equal(calls.length,restartCount+2); // one Ferry, one unrelated Web
+  // A lost acknowledgement is resent unchanged; Ferry acknowledges the identical publication
+  // again without a duplicate, and the activation stays online.
+  cut(); await until(()=>results()===before+2,'identical result resent after the lost acknowledgement');
+  assert.ok((await state()).online,'still online');
+  assert.equal(calls.length,restartCount+2); // one Ferry, one unrelated Web
   assert.equal(await receipt(fresh),'completed'); assert.equal(await receipt(old),'unknown'); assert.equal(await receipt(waiting),'cancelled');
   // Clearing the Agent timeline changes Ferry's generation; the receiver follows by itself.
   const {revision:timelineRevision} = await api(timeline,device);

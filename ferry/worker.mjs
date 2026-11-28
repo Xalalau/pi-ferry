@@ -12,6 +12,10 @@ const hexId = () => randomBytes(16).toString('hex');
 // Both shipped transports bound ordinary JSON requests to 5s. A serialized
 // result cannot spend Ferry's entire 15s heartbeat window waiting for its ACK.
 const orderedAckMs = 5000;
+// Ferry retires a client 15 s after its last heartbeat. A running model turn rides out
+// a shorter outage (busy polls never lease another turn) instead of being abandoned.
+const heartbeatGraceMs = 11000, retryMs = 1000;
+const log = (what, detail) => { try { console.error(`[pi-ferry] ${what}${detail ? `: ${detail}` : ''}`); } catch { /* never into Pi */ } };
 function validJob(job, media) {
   return job && typeof job.id === 'string' && job.id.length === 32 && /^[0-9a-f]+$/.test(job.id) && (media ? mediaId(job.lease) : opaque(job.lease)) &&
     ['command', 'action', 'prompt'].includes(job.kind) && !Object.hasOwn(job,'file_ids') &&
@@ -20,13 +24,13 @@ function validJob(job, media) {
     job.text.isWellFormed() && Buffer.byteLength(job.text) <= maxTextBytes && !credentialLike(job.text);
 }
 
-export async function runWorker({ transport, pi, signal, interval = 500, respectSessionBusy = false }) {
+export async function runWorker({ transport, pi, signal, interval = 500, respectSessionBusy = false, now = () => performance.now() }) {
   const client_id = hexId(), stopped = new AbortController();
   const live = AbortSignal.any([signal, stopped.signal]);
   const seen = new Set(), controls = createControls(pi);
   const offer = !live.aborted && pi.mode === 'live-pi' && pi.mediaVersion === 1 && typeof transport.attachment === 'function' &&
     typeof transport.attachmentCheck === 'function' && await (await import('./media-stage.mjs')).canStageMedia();
-  let generation, media, active, control, lost;
+  let generation, media, active, control, lost, heartbeat = now(), shaky = false, restart = false;
   const fail = () => { lost = true; stopped.abort(); };
   const publish = async (fence, result, files, signal = live) => {
     signal.throwIfAborted();
@@ -60,8 +64,16 @@ export async function runWorker({ transport, pi, signal, interval = 500, respect
     while (!live.aborted) {
       // A published Pi also has local/Web/Telegram writers. Do not claim their next turn as ours.
       const busy = !!(active || control) || (respectSessionBusy && pi.state() === 'busy');
-      const claim = await transport.claim({ client_id, busy, controls_version: 2 }, live, offer);
-      live.throwIfAborted();
+      let claim;
+      try { claim = await transport.claim({ client_id, busy, controls_version: 2 }, live, offer); }
+      catch (error) {
+        live.throwIfAborted();
+        if (error?.refused === true || !(busy && active && now() - heartbeat < heartbeatGraceMs)) { log('Ferry poll failed', active ? 'outage outlasted the heartbeat window' : 'no turn running'); throw error; }
+        // A lost busy response can only have leased a control; restart after this turn.
+        if (!shaky) log('Ferry poll failed during a turn', 'retrying inside the heartbeat window');
+        shaky = true; await delay(retryMs, undefined, { signal: live }); continue;
+      }
+      live.throwIfAborted(); heartbeat = now();
       if (!opaque(claim?.generation) || (generation && claim.generation !== generation) || !Number.isSafeInteger(claim.queue_count) || claim.queue_count < 0) throw new Error('Invalid or changed binding.');
       const negotiated = offer && claim.media_version === 1;
       if ((claim.media_version !== undefined && (!negotiated || !mediaId(claim.generation))) || (media !== undefined && negotiated !== media)) throw Error('Invalid or changed media capability.');
@@ -159,7 +171,22 @@ export async function runWorker({ transport, pi, signal, interval = 500, respect
               if (active === turn && !live.aborted) {
                 if (turn.origin !== controls.currentId()) await publish(fence,failure('Session changed; answer withheld.'));
                 else if (result.files && (!mediaJob || result.error || turn.cancel.signal.aborted)) await publish(fence,failure('File result withheld.'));
-                else { const {files,...reply} = result; await publish(fence,controls.finalMenu(reply,turn.origin),files); }
+                else {
+                  // Ferry acknowledges an identical publication again without a duplicate,
+                  // so a lost or failed result POST is resent unchanged inside the window.
+                  const {files,...reply} = result, body = controls.finalMenu(reply,turn.origin);
+                  for (let tries = 1; ; tries++) {
+                    try { await publish(fence,body,files); break; }
+                    catch (error) {
+                      live.throwIfAborted();
+                      if (error?.refused === true || now() - heartbeat >= heartbeatGraceMs || tries >= 4) { log('Ferry result not confirmed', `${tries} attempts, ${error?.refused === true ? 'refused by Ferry' : `no answer, ${Math.round((now() - heartbeat) / 1000)} s since the last heartbeat`}`); throw error; }
+                      await delay(retryMs, undefined, { signal: live });
+                    }
+                  }
+                }
+                // After a shaky turn start a fresh activation, so a control leased by a lost
+                // poll response ends as unknown instead of blocking later controls.
+                if (shaky) { log('Ferry activation restarted', 'a poll failed during the last turn'); restart = true; stopped.abort(); }
               }
             })().catch(fail).finally(() => { if (active === turn) active = undefined; });
           }
@@ -168,7 +195,7 @@ export async function runWorker({ transport, pi, signal, interval = 500, respect
       await delay(interval, undefined, { signal: live });
     }
   } catch (error) {
-    if (!signal.aborted && !lost) throw error;
+    if (!signal.aborted && !lost && !restart) throw error;
   } finally {
     stopped.abort();
     await Promise.all([active?.done, control?.done]);

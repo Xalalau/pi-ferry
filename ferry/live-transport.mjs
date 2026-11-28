@@ -58,7 +58,7 @@ export function liveBridgeTransport(origin, token) {
   // Do not inherit the Web host's global agents, proxy policy or TLS session cache.
   const agent = new client.Agent({ keepAlive: false, maxCachedSessions: 0, proxyEnv: {} });
   const send = async (path, data, signal, { files, size, offer, admission, progress } = {}) => {
-    let req, stream;
+    let req, stream, answered = false;
     try {
       const binary = size !== undefined;
       const deadline = AbortSignal.timeout(binary || files ? 60000 : 5000);
@@ -78,7 +78,7 @@ export function liveBridgeTransport(origin, token) {
           ...(offer && { 'X-Ferry-AI-Media': '1' }), ...(files && { 'Content-Length': body.size }), Authorization: `Bearer ${token}` } });
       const res = await new Promise((ok, fail) => {
         req.on('error', fail);
-        req.once('response', ok);
+        req.once('response', res => { answered = true; ok(res); });
         req.once('close', () => fail(Error())); // Includes an unsolicited protocol upgrade (no response event).
         if (files) { stream = Readable.fromWeb(body.stream()); stream.once('error', e => req.destroy(e)); stream.pipe(req); }
         else req.end(body);
@@ -105,7 +105,8 @@ export function liveBridgeTransport(origin, token) {
       return reply;
     } catch {
       // Parser, DNS, TLS, socket and abort errors can all carry operator/server data.
-      throw Error('Ferry request failed.');
+      // Only one bit leaves: whether Ferry answered (a refusal is never retried).
+      throw Object.assign(Error('Ferry request failed.'), { refused: answered });
     } finally { stream?.destroy(); req?.destroy(); }
   };
   return { claim: (data, signal, offer) => send('/api/v1/ai/claim', data, signal, { offer: offer === true && data?.controls_version === 2 }),
