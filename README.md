@@ -1,6 +1,6 @@
 # pi-ferry
 
-Use a local model from the **Agent timeline in Ferry Web**. Run one connector beside Ferry and your inference server. From an authorized browser you can send a prompt, read the final answer and choose a follow-up in the same conversation. You don't need a Telegram bot, a Pi TUI or an existing Pi Web session.
+**pi-ferry is one implementation of [Ferry’s AI connector protocol](https://github.com/Xalalau/ferry/blob/main/docs/ai-connector-protocol.md).** Ferry’s **AI compatibility** setting and **AI token** also work with other compatible connectors. This guide is specifically for connecting Pi and a local model to the **Agent timeline in Ferry Web**. Run pi-ferry beside Ferry and your inference server. From an authorized browser you can send a prompt, read the final answer and choose a follow-up in the same conversation. You don't need a Telegram bot, a Pi TUI or an existing Pi Web session.
 
 **The timeline is shared, not a private chat.** Other joined devices and integrations with `read` or `read_write` access can read prompts, replies and session names shown in the timeline. Don't send credentials or private session data. Files shared in Ferry are not model input.
 
@@ -52,13 +52,13 @@ node ferry/connect.mjs \
 
 For one model, that's all you need. If the same endpoint serves several models, repeat `--model-id` for each (up to 16; the first is the default). Add `--reasoning-model-id` for each listed model that supports reasoning levels. The [connector reference](ferry/README.md#launch-contract) has an example. `npm run ferry -- --help` prints usage offline; it invokes the same CLI, not the Telegram extension.
 
-The connector starts a dedicated Pi SDK conversation. It does not start Ferry, load weights, discover models, run tools or attach to a personal session. Use an inference server you trust not to log sensitive prompts or forward them elsewhere; a loopback address alone doesn't guarantee that.
+The standalone connector starts a dedicated Pi SDK conversation. It does not start Ferry, load weights, discover models, run tools or attach to a personal session. For persistent, explicitly published sessions in a compatible Pi Web source build, see [optional hosted mode](docs/ferry-web-host.md). That is not a setup step for standalone, and stock Pi Web does not provide its required session factory. Use an inference server you trust not to log sensitive prompts or forward them elsewhere; a loopback address alone doesn't guarantee that.
 
 ### 4. Check the connection and send your first turn
 
 Choose **Open Agent** under **Settings → Integrations** to open the managed timeline. Wait for **Connector online**, then send **`/start`** to open the panel. Online means Ferry received a heartbeat, not that the model can answer. You can type a command directly or choose one from **Commands** and press **Send**. `/help` lists the [16 standalone commands](ferry/README.md#standalone-commands), including `/sessions` for this worker's conversations and `/compact` to request context compaction with confirmation. Unlisted slash text is not a Pi command.
 
-Send a short text such as `Suggest two names for a small ferry.` A final reply tests the model path. If the reply offers buttons, choosing one submits a follow-up. In Default and ordinary named timelines, messages are just shared Ferry content.
+Send a short text such as `Suggest two names for a small ferry.` No `/ask` is needed. A final reply tests the model path; `/status` alone does not. If the reply offers buttons, choosing one submits a follow-up. In Default and ordinary named timelines, messages are just shared Ferry content.
 
 ## Stop, recover and diagnose
 

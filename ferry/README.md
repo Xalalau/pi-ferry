@@ -54,7 +54,7 @@ These 16 controls apply to the managed Agent timeline with a connected standalon
 
 | Command | What it does |
 | --- | --- |
-| `/start` | Open the native panel with session status, context usage and controls for the selected model. |
+| `/start` | Open the native panel with session status, context usage and **Model**, **Thinking**, **Queue** and **Settings** controls. |
 | `/help` | List the commands without running inference. |
 | `/sessions` | Choose Active or Archived, then a list entry. For example, `/sessions active` followed by `/sessions 1` selects from that list. Only sessions created by **this running connector** are available; no personal Pi Web sessions are read. |
 | `/new` | Ask for confirmation, then create and select a fresh in-memory session. |
@@ -63,11 +63,11 @@ These 16 controls apply to the managed Agent timeline with a connected standalon
 | `/model` | Choose from the models pinned at launch; `/model <id>` selects a listed model. |
 | `/thinking` | Choose a supported thinking level for a model declared with `--reasoning-model-id`. |
 | `/settings` | Configure session settings, including time injection into prompts. |
-| `/queue` | Show Ferry's waiting count; `/queue clear` cancels waiting turns without interrupting the active one. |
+| `/queue` | Review waiting turns, four per page. Select one to Keep/Skip or change Normal/Priority. A stale choice cannot change another item; reopen `/queue`. On a counts-only V2 server, item review is unavailable. Type `/queue clear` to cancel waiting turns without interrupting the active one. |
 | `/name <name>` | Rename the selected session (up to 80 UTF-8 bytes). Its name may appear in shared history. |
 | `/compact` | Open Pi's native compaction confirmation. Cancel makes no change. Confirm lets the selected local model summarize context if there's enough to compact. |
-| `/continue` | Queue a continuation as a model turn; it waits for its place like an ordinary prompt. |
-| `/next` | Advance to waiting work, interrupting the active turn if needed. It does not create a new prompt. |
+| `/continue` | Queue a continuation as a model turn. It keeps FIFO order and cannot be promoted. |
+| `/next` | Advance to runnable waiting work, interrupting the active turn if needed. A queue containing only skipped items does not interrupt; `/next` does not create a new prompt. |
 | `/abort` | Interrupt only this connector's active turn; keep waiting turns. |
 | `/stop` | Interrupt the active turn and clear waiting turns; the connector keeps running. |
 
