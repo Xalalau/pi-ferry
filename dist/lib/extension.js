@@ -315,7 +315,9 @@ export default function (pi, createSettingsManager = Pi.createSettingsManager, s
         getSessionGeneration: telegramSessionContextStore.getGeneration,
         getProfileName: getActiveProfileKey,
         getOperatorId: configStore.getAllowedUserId,
-        scheduleAfterUpdate: (id, target, authority, operation) => !(service && operation === "quit") && sessionActionsRuntime.scheduleAfterUpdate(id, target, authority, operation),
+        scheduleAfterUpdate(id, target, authority, operation) {
+            return !(service && operation === "quit") && sessionActionsRuntime.scheduleAfterUpdate(id, target, authority, operation);
+        },
     });
     const lockOwnershipGuard = Locks.createTelegramLockOwnershipGuard(lockRuntime);
     const getCurrentLeaderEpoch = lockRuntime.getOwnedLeaderEpoch;
@@ -398,13 +400,7 @@ export default function (pi, createSettingsManager = Pi.createSettingsManager, s
     });
     const planGenerativeAppOutput = Outbound.createTelegramOutboundReplyPlanner(buttonActionStore, configControls.getAssistantRenderingMode, true, true);
     const telegramQueueStore = Queue.createTelegramTransportStampedQueueStore(rawTelegramQueueStore, telegramTransportStampRuntime.getStamp);
-    let handoffFrozen = false;
-    let wakeHandoff;
-    const pendingNavigation = new Map();
-    if (service) {
-        const publish = telegramQueueStore.setQueuedItems;
-        telegramQueueStore.setQueuedItems = items => { publish(items); wakeHandoff?.(); };
-    }
+    const serviceReceiver = service && Service.createServiceReceiver(service, telegramQueueStore);
     const captureCleanupDrain = Lifecycle.createTelegramSessionDrainObserver({
         context: telegramSessionContextStore,
         captureAuthority() {
@@ -961,7 +957,7 @@ export default function (pi, createSettingsManager = Pi.createSettingsManager, s
         hasPendingMessages,
         isContextCurrent: telegramSessionContextStore.isCurrent,
         isContextAborted: Pi.isExtensionContextAbortRequested,
-        isShutdownRequested: () => handoffFrozen || sessionActionsRuntime.isQuitting(),
+        isShutdownRequested() { return serviceReceiver?.frozen() || sessionActionsRuntime.isQuitting(); },
         updateStatus,
         sendTextReply,
         sendUserMessage,
@@ -1399,7 +1395,7 @@ export default function (pi, createSettingsManager = Pi.createSettingsManager, s
         answerGuestQueryForInlineMessage,
         startGuestPlaceholder: guestPlaceholderRuntime.start,
         sendTextReply,
-        setMyCommands: (commands, options) => setMyCommands(service?.menu(commands) ?? commands, options),
+        setMyCommands(commands, options) { return setMyCommands(service?.menu(commands) ?? commands, options); },
         captureThreadNameRecipientAuthority(target, ctx) {
             // Ordinary follower/classic dialogs keep their unguarded policy; closures are leader-local only.
             if (telegramBusFollowerRegistrationState.isRegistered() ||
@@ -1470,21 +1466,16 @@ export default function (pi, createSettingsManager = Pi.createSettingsManager, s
             requestQueueHandoffReconciliation: queueHandoffReconciliationBinding.request,
             afterQueueReceiptCommitted(...args) {
                 inboundRouteRuntime.onQueueReceiptCommitted(...args);
-                wakeHandoff?.();
+                serviceReceiver?.wake();
             },
             afterUpdateCompleted(updateId, ctx, journalBindingKey) {
                 sessionActionsRuntime.onUpdateCompleted(updateId, journalBindingKey);
                 inboundRouteRuntime.onUpdateCompleted(updateId, ctx, journalBindingKey);
-                wakeHandoff?.();
-                const nav = pendingNavigation.get(updateId);
-                if (nav && nav.key === journalBindingKey) {
-                    pendingNavigation.delete(updateId);
-                    try {
-                        nav.run();
-                    }
-                    catch (error) {
-                        recordRuntimeEvent("host", error);
-                    }
+                try {
+                    serviceReceiver?.completed(updateId, journalBindingKey);
+                }
+                catch (error) {
+                    recordRuntimeEvent("host", error);
                 }
             },
         },
@@ -2265,13 +2256,9 @@ export default function (pi, createSettingsManager = Pi.createSettingsManager, s
             delivery: deliveryLifecycleRuntime,
             ...Lifecycle.telegramStartupPorts(Paths.managedLayout, lockedPollingRuntime, connectionLifecycle),
             settleSessionReplacement(ctx) {
-                if (!service)
+                if (!serviceReceiver)
                     return sessionActionAssembly.settlement.onSessionStart(ctx);
-                const generation = telegramSessionContextStore.getGeneration();
-                void service.onStarted().then(connected => {
-                    if (connected && telegramSessionContextStore.isCurrent(ctx, generation))
-                        sessionActionAssembly.settlement.onSessionStart(ctx);
-                }).catch(error => recordRuntimeEvent("host", error));
+                serviceReceiver.settle(ctx, telegramSessionContextStore, sessionActionAssembly.settlement.onSessionStart, recordRuntimeEvent);
             },
             inboundWorker: {
                 onSessionShutdown: updateAdmissionRuntimeBinding.onSessionShutdown,
@@ -2719,105 +2706,14 @@ export default function (pi, createSettingsManager = Pi.createSettingsManager, s
         recordRuntimeEvent,
         onSessionSettled: inboundRouteRuntime.onSessionSettled,
     });
-    if (service) {
-        const ctxNow = () => {
-            const ctx = telegramSessionContextStore.get();
-            if (!ctx || !Number.isSafeInteger(service.ownerId) || service.ownerId <= 0 ||
-                configStore.getAllowedUserId() !== service.ownerId || getActiveProfileKey() !== "default")
-                throw Error("Service pairing is not current.");
-            return ctx;
-        };
-        const assertOwner = () => {
-            ctxNow();
-            if (!lockedPollingRuntime.captureCurrentTransportAuthority()?.())
-                throw Error("Service transport is no longer current.");
-        };
-        service.bind({
-            assertOwner,
-            async start() {
-                const ctx = ctxNow();
-                const result = await lockedPollingRuntime.start(ctx, { vacantOnly: true, assertAuthority: () => { ctxNow(); } });
-                if (!result.ok)
-                    throw Error("Service transport unavailable.");
-                const current = lockedPollingRuntime.captureCurrentTransportAuthority();
-                let menu = [];
-                await Commands.registerTelegramBotCommands({ setMyCommands: (commands, options) => setMyCommands(menu = service.menu(commands), options) }, {
-                    assertAuthority() { if (!current?.())
-                        throw Error("Service menu authority expired."); assertOwner(); },
-                });
-                service.menuRegistered(menu);
-            },
-            stop: () => { pendingNavigation.clear(); return lockedPollingRuntime.stop(); },
-            catalogue: () => Commands.buildTelegramSlashCatalogueHtml({ promptTemplates: getPromptTemplateCommands() }),
-            afterRemoval(execution, action) {
-                execution.assertCurrent();
-                assertOwner();
-                const current = lockedPollingRuntime.captureCurrentTransportAuthority();
-                const key = updateAdmissionRuntimeBinding.getActive()?.getJournalBindingKey();
-                if (!key)
-                    throw Error("Missing source journal identity.");
-                const assertCurrent = () => { if (!current?.())
-                    throw Error("Navigation authority expired."); assertOwner(); };
-                pendingNavigation.set(execution.updateId, { key, run() { assertCurrent(); action(assertCurrent); } });
-            },
-            cancelHandoff() { handoffFrozen = false; },
-            assertEmpty() {
-                if (telegramQueueStore.hasQueuedItems() || lifecycle.hasDispatchPending() || updateAdmissionRuntimeBinding.getActive()?.getJournalEntryCount())
-                    throw Error("Source still has pending work.");
-            },
-            async handoff() {
-                const ctx = ctxNow();
-                const current = lockedPollingRuntime.captureCurrentTransportAuthority();
-                assertOwner();
-                handoffFrozen = true;
-                const admission = updateAdmissionRuntimeBinding.getActive();
-                if (!admission)
-                    throw Error("No source admission runtime.");
-                const deadline = Date.now() + 2500;
-                const receipt = telegramQueueStore.getQueuedItems().flatMap(item => item.admissionReceipts ?? [])[0];
-                if (receipt) {
-                    const queueOwner = admission.getQueueReceiptOwner(receipt);
-                    if (!queueOwner)
-                        throw Error("Receipt owner is not ready.");
-                    let timer;
-                    try {
-                        await Promise.race([admission.publishAcceptedQueueReceipt({ receipt, queueOwner, ctx }),
-                            new Promise((_, reject) => { timer = setTimeout(() => reject(Error("Admission barrier timed out.")), 2500); })]);
-                    }
-                    finally {
-                        clearTimeout(timer);
-                    }
-                }
-                const ready = (item) => updateAdmissionRuntimeBinding.getSettlement()?.isItemReady(item) ?? !item.admissionReceipts?.length;
-                for (;;) {
-                    assertOwner();
-                    if (!current?.())
-                        throw Error("Stale source.");
-                    const items = telegramQueueStore.getQueuedItems();
-                    const ids = new Set(items.flatMap(item => item.admissionReceipts?.flatMap(r => r.sourceUpdateIds) ?? []));
-                    if (admission.getJournalEntryCount() <= ids.size && items.every(ready))
-                        break;
-                    const remaining = deadline - Date.now();
-                    if (remaining <= 0)
-                        throw Error("Source updates are still in admission.");
-                    await new Promise(resolve => {
-                        const done = () => { clearTimeout(timer); wakeHandoff = undefined; resolve(); };
-                        const timer = setTimeout(done, remaining);
-                        wakeHandoff = done;
-                    });
-                }
-                await Service.handoffQueuedPrompts({
-                    getItems: telegramQueueStore.getQueuedItems, setItems: telegramQueueStore.setQueuedItems,
-                    current: () => handoffFrozen && current() && configStore.getAllowedUserId() === service.ownerId,
-                    hasPendingDispatch: lifecycle.hasDispatchPending,
-                    ready: item => ready(item) && telegramTransportStampRuntime.isActive(item.transportStamp) && !updateAdmissionRuntimeBinding.hasPendingQueueMutationForItem(item),
-                    submit: service.submit,
-                    commit(items) {
-                        const receipts = items.flatMap(item => item.admissionReceipts ?? []);
-                        return !receipts.length || updateAdmissionRuntimeBinding.getSettlement()?.onPromptHandedOff({ admissionReceipts: receipts }, ctx) === true;
-                    },
-                });
-            },
-        });
-    }
+    serviceReceiver?.bind({
+        getContext: telegramSessionContextStore.get,
+        getOwner: configStore.getAllowedUserId,
+        getProfile: getActiveProfileKey,
+        polling: lockedPollingRuntime,
+        admission: updateAdmissionRuntimeBinding,
+        hasPendingDispatch: lifecycle.hasDispatchPending,
+        isActive: telegramTransportStampRuntime.isActive,
+        setMyCommands, getPromptTemplateCommands,
+    });
 }
