@@ -58,6 +58,11 @@ process.on('message',(id,socket)=>{
 });
 
 const hex = () => randomBytes(16).toString('hex');
+// Reconnection waits on real backoff and Ferry's 15 s heartbeat window; poll longer than until().
+async function eventually(check, what, ms = 45000) {
+  for (const end = Date.now() + ms; Date.now() < end; await delay(200)) { const v = await check(); if (v) return v; }
+  assert.fail(`Timed out: ${what}`);
+}
 async function api(path,token,method = 'GET',body,codes = [200]) {
   const req = http.request(origin+'/api/v1'+path,{method,agent:apiAgent,signal:AbortSignal.timeout(3000),headers:{
     ...(token && {Authorization:'Bearer '+token}),...(body && {'Content-Type':'application/json'})}});
@@ -138,33 +143,44 @@ try {
   assert.equal(await receipt(old),'unknown'); assert.equal(await receipt(waiting),'cancelled');
   const current = await state(); assert.equal(current.online,false); assert.notEqual(current.revision,revision); revision=current.revision;
   await api('/ai/claim',credential,'POST',{client_id:hex(),busy:false,controls_version:2},[401]);
-  release(); await until(()=>notices().some(n=>/nothing will be replayed/i.test(n)),'old activation stopped');
-  await until(()=>!second.isRunning(),'retired Pi turn settled');
-  for (const w of wrappers) await status(w,/Ferry is disconnected/);
+  // Decided (Victor, 2026-11-28): the receiver never gives up. After the rotation it keeps
+  // retrying with the revoked token, sends nothing else and replays nothing.
+  release(); await until(()=>!second.isRunning(),'retired Pi turn settled');
+  await eventually(async()=>{ const start = logs.get(second).length; await web(second,'/ferry-status');
+    return /Ferry: (reconnecting|attaching|registering)/.test(logs.get(second).slice(start).find(e=>e.method==='notify')?.message ?? ''); },'receiver retrying after rotation');
+  assert.ok(!notices().some(n=>/nothing will be replayed/i.test(n)),'no background notice');
   assert.deepEqual((await replies()).map(m=>m.text).sort(),[final,detail].sort());
-  const quiet = routes.length; await delay(1100); assert.equal(routes.length,quiet,'no retries after rotation');
   assert.ok(!calls.some(c=>c.input.includes('This waiting prompt must not run.')));
-  // File replacement alone grants nothing; new operator consent is required.
-  writeFileSync(file,rotated.token); await delay(600); assert.equal(routes.length,quiet);
+  // Writing the regenerated token over the saved token file is enough: no /ferry-connect.
+  const decided = decisions().length;
+  writeFileSync(file,rotated.token);
   second.inner.agent.streamFunction = (m,c)=>fakeInference(second,m,c,replaced);
-  await web(second,'/ferry-connect'); assert.match(notices().at(-1),/Connected\. Open Agent/);
-  const reconnected = await state(); assert.equal(reconnected.online,true); assert.equal(reconnected.media_version,registration.media_version);
-  // The saved connection replaces the origin and token-path prompts; consent is still asked, and the
-  // regenerated token written over the saved token file is the one that registered.
-  assert.deepEqual(decisions().slice(5).map(e=>e.method),['confirm']); assert.match(JSON.stringify(decisions().at(-1)),/Saved connection/);
+  await eventually(async()=>(await state()).online,'automatic reconnection with the regenerated token');
+  const reconnected = await state(); assert.equal(reconnected.media_version,registration.media_version);
+  assert.equal(decisions().length,decided,'no prompt or consent dialog');
   const restartCount = calls.length, before = results();
   cutNext = true;
   const fresh = await invoke('prompt','Answer this new prompt on the replacement activation.');
   await until(()=>cut,'real result 200 held at the TCP boundary'); await done(fresh);
   await web(first,'Private Web turn during held acknowledgement.');
-  cut(); await until(()=>notices().filter(n=>/nothing will be replayed/i.test(n)).length===2,'lost ACK stopped worker');
-  for (const w of wrappers) await status(w,/Ferry is disconnected/);
-  const stopped = routes.length; await delay(1200); assert.equal(routes.length,stopped,'no blind poll or result retries');
+  // A lost acknowledgement ends that activation; the receiver re-registers a fresh client
+  // once Ferry's heartbeat window passes, and the published answer is never sent twice.
+  cut(); await eventually(async()=>!(await state()).online,'lost ACK ended the activation');
+  await eventually(async()=>(await state()).online,'re-registration after the lost acknowledgement');
   assert.equal(results(),before+1); assert.equal(calls.length,restartCount+2); // one Ferry, one unrelated Web
   assert.equal(await receipt(fresh),'completed'); assert.equal(await receipt(old),'unknown'); assert.equal(await receipt(waiting),'cancelled');
-  assert.deepEqual((await replies()).map(m=>m.text).sort(),[final,detail,replaced].sort(),'only confirmed eligible answers, once each');
+  // Clearing the Agent timeline changes Ferry's generation; the receiver follows by itself.
+  const {revision:timelineRevision} = await api(timeline,device);
+  await api(timeline+'/clear',device,'POST',{confirmation:'Delete all',revision:timelineRevision});
+  await eventually(async()=>{ const s = await state(); return s.online && s.revision!==revision && s; },'re-registration after clearing the Agent timeline');
+  revision = (await state()).revision;
+  const cleared = 'Answer after the Agent timeline was cleared.';
+  second.inner.agent.streamFunction = (m,c)=>fakeInference(second,m,c,cleared);
+  const afterClear = await invoke('prompt','First prompt after clearing.'); await done(afterClear);
+  assert.deepEqual((await replies()).map(m=>m.text),[cleared],'the cleared timeline holds only the new answer');
+  assert.equal(decisions().length,decided,'still no prompt or consent dialog');
   const times = text=>calls.filter(c=>c.input.includes(text)).length;
-  for (const text of [remote,follow,'Hold this Ferry turn for grant rotation.','Answer this new prompt on the replacement activation.']) {
+  for (const text of [remote,follow,'Hold this Ferry turn for grant rotation.','Answer this new prompt on the replacement activation.','First prompt after clearing.']) {
     assert.equal(times(text),1,'a claimed input was replayed');
   }
   assert.equal(times('This waiting prompt must not run.'),0);
@@ -174,12 +190,12 @@ try {
   for (const w of wrappers) { assert.equal(manager.hH(w.sessionId),w); assert.ok(w.isAlive()); assert.deepEqual(w.inner.getActiveToolNames(),tools.get(w)); }
   for (const name of ['tmp/pi-telegram','tmp/telegram']) assert.ok(!existsSync(join(agentDir,name)));
   const checks = () => routes.filter(path=>path==='/api/v1/ai/attachment/check').length;
-  assert.equal(checks(),mediaV1 ? 3 : 0,'three claimed prompt jobs, not the clicked action, and only when negotiated');
+  assert.equal(checks(),mediaV1 ? 4 : 0,'four claimed prompt jobs, not the clicked action, and only when negotiated');
   // Live progress is optional display traffic: a Ferry build without the route refuses it once per turn.
   assert.equal(unexpected,0); assert.deepEqual(new Set(routes.filter(path=>path!=='/api/v1/ai/progress')),new Set(['/api/v1/ai/claim','/api/v1/ai/result',...(mediaV1 ? ['/api/v1/ai/attachment/check'] : [])]));
   if (withBrowser) {
     const {token}=await api(`${grants}/${grant.id}/regenerate`,device,'POST'); writeFileSync(file,token);
-    await web(second,'/ferry-connect'); assert.match(notices().at(-1),/Connected\. Open Agent/);
+    await eventually(async()=>(await state()).online,'automatic reconnection before the browser steps');
     assert.equal((await state()).media_version,1,'live media negotiation required');
     const checksBeforeBrowser = checks();
     const {controlsPeer}=await import('./packaged-controls-fixture.mjs'), peer=await controlsPeer(h);
@@ -199,8 +215,9 @@ try {
       const {messages}=await api(timeline+'/messages?limit=200',device); assert.ok(messages.length<200);
       peer.check(messages); assert.equal(checks()-checksBeforeBrowser,6,'only one further prompt admission');
     } finally { await peer.close(); }
-    assert.equal(unexpected,0); await web(second,'/ferry-disconnect');
+    assert.equal(unexpected,0);
   }
+  await web(second,'/ferry-disconnect'); await eventually(async()=>!(await state()).online,'explicit stop');
 } finally {
   release?.(); cut?.(); for (const w of wrappers) await w.shutdown(); apiAgent.destroy(); process.disconnect();
 }

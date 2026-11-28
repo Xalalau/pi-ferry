@@ -19,7 +19,7 @@ async function unusedPort() {
   const {port} = probe.address(); await new Promise(ok=>probe.close(ok)); return port;
 }
 function child(args,cwd,env,ipc = false) {
-  const p = spawn(setpriv,args,{cwd,env,stdio:['ignore','pipe','pipe',...(ipc ? ['ipc'] : [])],timeout:90000,killSignal:'SIGKILL'});
+  const p = spawn(setpriv,args,{cwd,env,stdio:['ignore','pipe','pipe',...(ipc ? ['ipc'] : [])],timeout:200000,killSignal:'SIGKILL'});
   let out = ''; for (const stream of [p.stdout,p.stderr]) stream.on('data',b=>{ out = (out+b).slice(-8192); });
   const closed = once(p,'close'); void closed.catch(()=>{});
   return {p,closed,out:()=>out,async stop(){ if (p.exitCode === null && p.signalCode === null) p.kill('SIGKILL'); await closed; }};
@@ -27,7 +27,7 @@ function child(args,cwd,env,ipc = false) {
 
 test('installed Ferry extension: packaged Server receipts, normal Web tool turn, rotation and lost acknowledgement', {
   skip: process.env.FERRY_TEST_PACKAGED_WEB !== '1' && 'requires FERRY_TEST_PACKAGED_WEB=1, FERRY_BIN and FERRY_TEST_WEB_PACKAGE',
-  timeout:110000,
+  timeout:220000,
 }, async t => {
   const s = await sandbox(t,process.env.FERRY_TEST_WEB_PACKAGE), serverRoot = await disposable(t,'ferry-packaged-server-');
   assert.ok(isAbsolute(process.env.FERRY_BIN ?? ''),'FERRY_BIN must name an absolute packaged executable');

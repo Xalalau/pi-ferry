@@ -26,7 +26,8 @@ assert.deepEqual(extensions.map(e => e.resolvedPath).sort(), ['pi-ferry', 'pi-te
 const ferry = extensions.find(e => e.resolvedPath === join(target, 'index.ts'));
 assert.deepEqual([...ferry.commands.keys()].sort(), ['ferry-connect', 'ferry-disconnect', 'ferry-forget', 'ferry-share', 'ferry-status', 'ferry-unshare']);
 assert.deepEqual([...ferry.tools.keys()], ['ferry_attach']);
-assert.ok(!ferry.handlers.has('session_start'));
+// session_start only restarts a receiver that an earlier /ferry-connect turned on (none in this profile).
+assert.ok(ferry.handlers.has('session_start'));
 assert.ok(loaded.has('ferry/pi-extension.mjs'));
 assert.ok(!loaded.has('ferry/worker.mjs'));
 // Qualify the production lazy branches' module resolution, NOT a live Web

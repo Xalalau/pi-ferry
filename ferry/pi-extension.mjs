@@ -25,7 +25,17 @@ const defaultPorts = {
   network: () => import('./live-transport.mjs'), token: readBridgeToken,
   async saved() { return (await import('./live-connection.mjs')).savedConnection(); },
   async worker(options) { return (await import('./worker.mjs')).runWorker(options); },
+  sleep: (ms, signal) => new Promise(resolve => {
+    const done = () => { clearTimeout(timer); signal?.removeEventListener('abort', done); resolve(); };
+    const timer = setTimeout(done, ms);
+    signal?.addEventListener('abort', done, { once: true });
+  }),
+  now: () => performance.now(),
+  // Retry 1 s, 2 s, 4 s … up to 10 s, from 1 s again after every registration. The cap
+  // re-registers soon after Ferry's 15 s heartbeat window when the generation is unchanged.
+  delays: { first: 1000, max: 10000, stable: 30000, watch: 2000 },
 };
+const noWeb = Symbol.for('pi-ferry/live-pi-web/unavailable'); // terminal `pi` or cron: never retry there
 function exact(web, ctx) {
   const id = ctx.sessionManager.getSessionId(), w = web.findLive(id);
   // A session file or ID alone is not an attachment. This must be this Web process's live owner.
@@ -34,12 +44,10 @@ function exact(web, ctx) {
 }
 
 export function registerFerryExtension(pi, ports = defaultPorts, host = globalThis) {
-  let generation = {}, published, offeredOutput, declared = false;
+  let generation = {}, offeredOutput, declared = false;
   registerMediaTool(pi, () => offeredOutput, () => declared);
   const connected = a => a?.status === 'connected' && !a.controller.signal.aborted;
   const shared = state => state === 'shared' || state === 'selected';
-  const matches = (a, ctx) => (a.owner === generation && a.ownerManager === ctx.sessionManager) ||
-    (a.pi && shared(a.pi.publication(exact(a.web, ctx))));
   const retiredNotice = 'This session was withdrawn for this activation. To share it again, first end the activation with /ferry-disconnect in its owner or a shared session, then reconnect and explicitly share it.';
   function command(name, description, fn) {
     pi.registerCommand(name, { description, handler: async (args, ctx) => {
@@ -52,13 +60,129 @@ export function registerFerryExtension(pi, ports = defaultPorts, host = globalTh
       catch { if (current()) info(ctx, 'Ferry operation not confirmed. Check the connection and the receipt before trying again.', 'error'); }
     } });
   }
-  command('ferry-connect', 'Connect this Pi Web session to the shared Ferry Agent', async (ctx, current) => {
-    if (host[service]) return info(ctx, 'A Ferry connection already exists or is starting in this Pi Web process. Use /ferry-status.');
-    const a = { owner: generation, ownerManager: ctx.sessionManager, controller: new AbortController(), status: 'setting up', withdrawing: new WeakSet() };
+  // Decided (Victor, 2026-11-28): once connected, the Pi Web process keeps serving
+  // Ferry. One receiver per process survives generation changes (timeline clear,
+  // AI off/on, token regeneration), lost connections and Pi session replacement,
+  // and starts again after a Pi Web restart. Only /ferry-disconnect or /ferry-forget stop it.
+  const fresh = (owner, ownerManager) => ({ owner, ownerManager, controller: new AbortController(), status: 'setting up', withdrawing: new WeakSet(), attempt: 0 });
+  const dispose = a => { if (host[service] === a) delete host[service]; };
+  function run(a, { cfg, wrapper, untested, persisted }) {
+    const stop = a.controller.signal, d = { ...defaultPorts.delays, ...ports.delays };
+    const now = ports.now ?? defaultPorts.now, sleep = ports.sleep ?? defaultPorts.sleep;
+    const first = Promise.withResolvers(); let settled = false;
+    const settle = value => { if (!settled) { settled = true; first.resolve(value); } };
+    a.first = first.promise;
+    let lastSaved = persisted ? JSON.stringify(persisted) : undefined;
+    async function persist() {
+      const json = JSON.stringify(cfg);
+      if (json === lastSaved) return 'unchanged';
+      try { await a.store.save(cfg); lastSaved = json; return 'saved'; } catch { return 'failed'; }
+    }
+    // Prefer the remembered session (its conversation), then any fresh Web session.
+    async function attach(p) {
+      let w = wrapper; wrapper = undefined;
+      if (w) { p.publish(w); p.attachPublished(w); return w; }
+      if (cfg.session) {
+        try {
+          w = a.web.findLive(cfg.session);
+          if (!w?.isAlive?.() && cfg.sessionFile && typeof a.web.open === 'function') w = await a.web.open(cfg.session, cfg.sessionFile);
+          await w?.waitUntilReady?.();
+          if (w) { p.publish(w); p.attachPublished(w); return w; }
+        } catch { /* deleted, moved or refused: start a new one */ }
+      }
+      await p.createSession();
+      const created = a.web.findLive(p.info().id);
+      if (!created) throw Error('No Ferry session.');
+      return created;
+    }
+    function watch(p, attempt) {
+      try {
+        if (p.state() === 'unavailable') return attempt.abort(); // the selected session went away: rebuild
+        const id = p.info().id;
+        if (id === cfg.session) return;
+        const w = id ? a.web.findLive(id) : undefined;
+        cfg = { ...cfg, session: w ? id : null, sessionFile: w ? w.sessionFile : null };
+        void persist();
+      } catch { attempt.abort(); }
+    }
+    a.done = (async () => {
+      let delay = d.first, everRegistered = false;
+      try {
+        // Consent with a saved connection turns the receiver on for later restarts right away.
+        if (!untested) await persist();
+        while (!stop.aborted) {
+          a.attempt++;
+          let stage = 'private AI token file', registeredAt, timer;
+          const attempt = new AbortController(), signal = AbortSignal.any([stop, attempt.signal]);
+          try {
+            let token = cfg.token;
+            if (!(untested && a.attempt === 1)) { try { token = await ports.token(cfg.tokenFile); } catch { /* use the saved copy */ } }
+            stop.throwIfAborted();
+            stage = 'Pi session publication'; a.status = 'attaching';
+            const p = a.pi = await ports.session({ ...a.web, workspace: cfg.workspace });
+            stop.throwIfAborted();
+            const w = await attach(p);
+            stage = 'AI token registration'; a.status = 'registering';
+            const net = await ports.network(), transport = net.liveBridgeTransport(cfg.origin, token);
+            const ready = Promise.withResolvers(); let firstClaim = true;
+            const claim = async (body, s, offer) => {
+              const value = await transport.claim(body, s, offer);
+              if (firstClaim) {
+                if (value?.job !== null || (value.media_version !== undefined && (!offer || value.media_version !== 1)) || !/^[0-9a-f]{32}$/.test(value?.generation) || !Number.isSafeInteger(value.queue_count) || value.queue_count < 0) throw Error('Unconfirmed registration.');
+                firstClaim = false; a.media = value.media_version === 1; a.status = 'connected'; registeredAt = now(); ready.resolve();
+              }
+              return value;
+            };
+            const worker = Promise.resolve(ports.worker({ pi: p, signal, respectSessionBusy: true, transport: { claim, attachment: transport.attachment,
+              attachmentCheck: transport.attachmentCheck, result: transport.result, progress: transport.progress } }));
+            await Promise.race([ready.promise, worker.then(() => { throw Error('Worker stopped.'); })]);
+            stage = 'connection';
+            everRegistered = true; a.lastFailure = undefined; delay = d.first;
+            cfg = { ...cfg, token, session: w.sessionId, sessionFile: w.sessionFile, enabled: true };
+            const saved = await persist();
+            settle({ status: 'connected', saved, wrapper: w });
+            timer = setInterval(() => watch(p, attempt), d.watch);
+            await worker;
+          } catch { if (!stop.aborted) a.lastFailure = stage; }
+          finally {
+            clearInterval(timer); attempt.abort();
+            try { await a.pi?.close(); } catch { /* already gone */ }
+            a.pi = undefined; a.media = undefined;
+          }
+          if (stop.aborted) break;
+          // A configuration typed just now that never registered is not retried or saved.
+          if (untested && !everRegistered) return settle({ status: 'failed', stage: a.lastFailure });
+          settle({ status: 'retrying', stage: a.lastFailure });
+          a.status = 'reconnecting';
+          const lived = registeredAt !== undefined && now() - registeredAt >= d.stable;
+          const wait = lived ? d.first : delay;
+          delay = lived ? d.first : Math.min(delay * 2, d.max);
+          await sleep(wait, stop);
+        }
+      } catch { /* never into Pi */ }
+      finally { a.status = 'disconnecting'; settle({ status: 'stopped' }); dispose(a); }
+    })();
+  }
+  async function autoStart() {
+    if (host[service] || host[noWeb]) return;
+    const a = fresh(undefined, undefined); host[service] = a; // synchronous: one receiver per process
+    try {
+      const store = await ports.saved(), saved = await store.read();
+      if (saved.status !== 'saved' || saved.enabled !== true || !saved.workspace || a.controller.signal.aborted) return dispose(a);
+      try { a.web = await ports.web(); } catch { host[noWeb] = true; return dispose(a); }
+      if (a.controller.signal.aborted) return dispose(a);
+      const { status: _, ...cfg } = saved;
+      a.store = store; run(a, { cfg, persisted: cfg });
+    } catch { dispose(a); }
+  }
+  const statusText = a => connected(a) ? 'Ferry: connected.' : `Ferry: ${a.status}${a.attempt > 1 ? ` (attempt ${a.attempt}${a.lastFailure ? `, last failure: ${a.lastFailure}` : ''})` : ''}.`;
+  command('ferry-connect', 'Connect this Pi Web session to the shared Ferry Agent; it stays connected until /ferry-disconnect', async (ctx, current) => {
+    const existing = host[service];
+    if (existing) return info(ctx, `${statusText(existing)} The Ferry receiver of this Pi Web process is already running and reconnects by itself. Use /ferry-status, or /ferry-disconnect to stop it.`);
+    const a = fresh(generation, ctx.sessionManager);
     host[service] = a;
     const live = () => current() && host[service] === a && !a.controller.signal.aborted;
-    let stage = 'Pi Web compatibility', remembered;
-    const dispose = () => { if (host[service] === a) delete host[service]; };
+    let stage = 'Pi Web compatibility', remembered, started = false;
     try {
       a.web = await ports.web(); if (!live()) return;
       const w = exact(a.web, ctx); if (!w) { info(ctx, 'Open a regular session in the supported Pi Web server. No session or token was opened.', 'warning'); return; }
@@ -82,89 +206,63 @@ export function registerFerryExtension(pi, ports = defaultPorts, host = globalTh
       const plainLAN = protocol === 'http:' && !hostname.startsWith('127.') && hostname !== '[::1]';
       const yes = await ctx.ui.confirm('Give Ferry access to this Pi session?', `${origin}\n\n${remembered ? savedNote + '\n\n' : ''}${warning}${plainLAN ? '\n\n' + lanNotice : ''}`);
       if (!yes || !same()) return;
+      stage = 'private AI token file';
       if (remembered) {
         // A token file still at the saved path wins (e.g. a regenerated token written
         // over it); otherwise, as after a container rebuild, use the saved copy.
-        stage = 'private AI token file';
         tokenFile = remembered.tokenFile;
         try { token = await ports.token(tokenFile); } catch { token = remembered.token; }
-        if (!same()) return;
       } else {
-        stage = 'private AI token file';
         const defaultFile = join(homedir(), '.ferry-pi-private', 'bridge.token');
         const path = await ctx.ui.input('Path to the private AI token FILE, not the token (Enter for default)', defaultFile);
         if (path === undefined || !same()) return;
         tokenFile = path.trim() || defaultFile;
         token = await ports.token(tokenFile);
-        if (!same()) return;
       }
-      stage = 'Pi session publication';
-      a.pi = await ports.session({ ...a.web, workspace: w.cwd });
       if (!same()) return;
-      a.pi.publish(w); a.pi.attachPublished(w); published = { a, w };
       stage = 'AI token registration';
-      const transport = net.liveBridgeTransport(origin, token), ready = Promise.withResolvers(); let first = true;
-      const claim = async (body, signal, offer) => {
-        const value = await transport.claim(body, signal, offer);
-        if (first) {
-          if (!same() || value?.job !== null || (value.media_version !== undefined && (!offer || value.media_version !== 1)) || !/^[0-9a-f]{32}$/.test(value?.generation) || !Number.isSafeInteger(value.queue_count) || value.queue_count < 0) throw Error('Unconfirmed registration.');
-          first = false; a.media = value.media_version === 1; a.status = 'connected'; ready.resolve();
-        }
-        return value;
-      };
-      a.status = 'registering';
-      a.done = ports.worker({ pi: a.pi, transport: { claim, attachment:transport.attachment, attachmentCheck:transport.attachmentCheck, result: transport.result, progress: transport.progress }, signal: a.controller.signal, respectSessionBusy: true })
-        .catch(() => { a.failed = true; })
-        .finally(async () => {
-          ready.reject(Error('Worker stopped.')); a.status = 'disconnecting'; a.controller.abort();
-          try { await a.pi.close(); }
-          finally {
-            const ours = host[service] === a; dispose();
-            if (published?.a === a) published = undefined;
-            if (ours && current()) {
-              ctx.ui.setStatus?.('ferry', undefined);
-              if (a.failed && !first) info(ctx, 'Ferry stopped: claim or publication unconfirmed. Check the receipt; nothing will be replayed.', 'warning');
-            }
-          }
-        });
-      void a.done.catch(() => {});
-      await ready.promise;
-      // Persist only what a confirmed registration just used, and only when it changed.
-      // A failed save never affects the running connection.
-      let note = '', unsaved = false;
-      if (current() && (remembered?.origin !== origin || remembered?.tokenFile !== tokenFile || remembered?.token !== token)) {
-        try { await store.save(origin, tokenFile, token); note = ' Saved this Ferry server and AI token in this Pi profile for the next /ferry-connect; /ferry-forget removes them.'; }
-        catch { unsaved = true; }
+      a.store = store; started = true;
+      const { status: _, ...persisted } = remembered ?? {};
+      run(a, { cfg: { origin, tokenFile, token, workspace: w.cwd, session: w.sessionId, sessionFile: w.sessionFile, enabled: true },
+        wrapper: w, untested: !remembered, persisted: remembered ? persisted : undefined });
+      const outcome = await a.first;
+      if (!current()) return;
+      if (outcome.status === 'connected') {
+        const where = outcome.wrapper === w ? 'this Pi session' : 'its Pi session';
+        info(ctx, `Connected. Open Agent in Ferry and send a message to ${where}. Ferry reconnects by itself after drops, timeline clears and token changes, and after a Pi Web restart once a Pi Web session is open; /ferry-disconnect stops it.` +
+          (outcome.saved === 'saved' && !remembered ? ' Saved this Ferry server and AI token in this Pi profile; /ferry-forget removes them.' : ''));
+        if (outcome.saved === 'failed') info(ctx, 'Connected, but the Ferry server and AI token could not be saved in this Pi profile. Reconnection after a Pi Web restart needs /ferry-connect again.', 'warning');
+      } else if (outcome.status === 'retrying') {
+        info(ctx, `Ferry could not connect yet (${outcome.stage ?? 'connection'}) with the saved connection. It keeps retrying in the background; /ferry-status shows progress and /ferry-disconnect stops it. If the AI token was regenerated, write it to the saved token file. If the Ferry server moved, run /ferry-forget, then /ferry-connect.`, 'warning');
+      } else if (outcome.status === 'failed') {
+        info(ctx, `Ferry could not connect (${outcome.stage ?? stage}). Verify the Ferry address, AI token and file permissions. Nothing was saved.`, 'error');
       }
-      if (same() && a.pi.publication(w) === 'selected') { ctx.ui.setStatus?.('ferry', 'Ferry: connected'); info(ctx, 'Connected. Open Agent in Ferry and send a message to this Pi session.' + note); }
-      else if (note && current()) info(ctx, note.trim());
-      if (unsaved && current()) info(ctx, 'Connected, but the Ferry server and AI token could not be saved in this Pi profile. The next /ferry-connect will ask for them again.', 'warning');
     } catch { if (current()) info(ctx, stage === 'Pi Web compatibility'
       ? 'Ferry could not connect (Pi Web compatibility). Could not bind this session to a single supported Pi Web runtime. No AI token was read or sent.'
-      : remembered && stage === 'AI token registration'
-      ? 'Ferry could not connect (AI token registration) with the saved connection. If the AI token was regenerated, write it to the saved token file and run /ferry-connect again. If the Ferry server moved, run /ferry-forget, then /ferry-connect.'
-      : `Ferry could not connect (${stage}). Verify the Ferry address, AI token and file permissions. No automatic retry.`, 'error'); }
-    finally { if (!a.done) { try { await a.pi?.close(); } finally { dispose(); } } }
+      : `Ferry could not connect (${stage}). Verify the Ferry address, AI token and file permissions. Nothing was saved.`, 'error'); }
+    finally { if (!started) dispose(a); }
   });
   command('ferry-status', 'Show the local Ferry connection without reading a token', async ctx => {
     const a = host[service];
     if (!a) return info(ctx, 'Ferry is disconnected.');
-    if (!connected(a)) return info(ctx, `Ferry: ${a.status}.`);
+    if (!connected(a)) return info(ctx, `${statusText(a)} It reconnects by itself; /ferry-disconnect stops it.`);
     const state = a.pi.publication(exact(a.web, ctx));
     const description = state === 'selected' ? 'shared and selected' : state === 'shared' ? 'shared but not selected' : 'not shared';
     info(ctx, `Ferry: connected. This session is ${description}. Telegram is managed separately.`);
   });
-  command('ferry-forget', 'Forget the saved Ferry server and AI token; a running connection stays up', async (ctx, current) => {
+  command('ferry-forget', 'Stop the Ferry receiver and forget the saved Ferry server and AI token', async (ctx, current) => {
     const store = await ports.saved(), saved = await store.read();
     if (!current()) return;
-    if (saved.status === 'none') return info(ctx, 'No Ferry connection is saved in this Pi profile. Nothing was removed.');
-    const what = saved.status === 'saved' ? saved.origin : 'Unusable saved connection';
-    if (!await ctx.ui.confirm('Forget the saved Ferry connection?', `${what}\n\nRemove the saved Ferry server and AI token from this Pi profile. The next /ferry-connect asks for the server and token file again. This does not disconnect a running Ferry connection (use /ferry-disconnect) and does not revoke the AI token in Ferry.`)) return;
+    if (saved.status === 'none' && !host[service]) return info(ctx, 'No Ferry connection is saved in this Pi profile. Nothing was removed.');
+    const what = saved.status === 'saved' ? saved.origin : saved.status === 'none' ? 'Running Ferry receiver' : 'Unusable saved connection';
+    if (!await ctx.ui.confirm('Forget the saved Ferry connection?', `${what}\n\nStop the Ferry receiver of this Pi Web process and remove the saved Ferry server and AI token from this Pi profile. The next /ferry-connect asks for the server and token file again. This does not revoke the AI token in Ferry.`)) return;
     if (!current()) return;
+    const a = host[service];
+    if (a) { a.controller.abort(); await a.done; dispose(a); }
     let removed;
     try { removed = await store.forget(); }
     catch { return info(ctx, `Could not remove the saved Ferry connection. Remove ${store.path} manually.`, 'error'); }
-    info(ctx, removed ? 'Saved Ferry connection removed. Any running Ferry connection is unchanged.' : 'No Ferry connection is saved in this Pi profile. Nothing was removed.');
+    if (current()) info(ctx, removed ? `Saved Ferry connection removed${a ? ' and the Ferry receiver stopped' : ''}.` : 'Ferry receiver stopped. No Ferry connection was saved in this Pi profile.');
   });
   command('ferry-share', 'Offer this session in Ferry; use /ferry-share templates to manage optional template sharing', async (ctx, current, templates) => {
     const a = host[service]; if (!connected(a)) return info(ctx, 'Use /ferry-connect in the first Pi Web session.');
@@ -182,16 +280,21 @@ export function registerFerryExtension(pi, ports = defaultPorts, host = globalTh
     if (state === 'stale') return info(ctx, 'Session identity changed. No new publication was granted.', 'warning');
     if (!await ctx.ui.confirm('Add this session to Ferry /sessions?', warning)) return;
     if (!current() || a !== host[service] || !connected(a) || exact(a.web, ctx) !== w || w.inner !== inner) return;
-    a.pi.publish(w); published = { a, w }; info(ctx, 'Shared. Select this session through /sessions in Ferry.');
+    a.pi.publish(w); info(ctx, 'Shared. Select this session through /sessions in Ferry.');
   });
-  const disconnect = async (ctx, current) => {
-    const a = host[service]; if (!a || !matches(a, ctx)) return info(ctx, 'No Ferry connection managed by this session.');
-    if (!await ctx.ui.confirm('Disconnect Ferry?', 'Stop this activation and withdraw all its published sessions. Pi conversations and the Telegram connector are preserved.')) return;
-    if (!current() || host[service] !== a || !matches(a, ctx)) return;
-    a.status = 'disconnecting'; a.controller.abort(); await a.done;
+  // Any Pi Web session may stop the process receiver. It stays off, also after a
+  // Pi Web restart, until /ferry-connect; the saved server and token are kept.
+  command('ferry-disconnect', 'Stop the Ferry receiver of this Pi Web process; it stays off until /ferry-connect', async (ctx, current) => {
+    const a = host[service]; if (!a) return info(ctx, 'Ferry is disconnected.');
+    if (!await ctx.ui.confirm('Disconnect Ferry?', 'Stop the Ferry receiver of this Pi Web process and withdraw its published sessions. It stays off, also after Pi Web restarts, until /ferry-connect. Pi conversations, the saved Ferry server and token, and the Telegram connector are preserved.')) return;
+    if (!current() || host[service] !== a) return;
+    a.status = 'disconnecting'; a.controller.abort(); await a.done; dispose(a);
+    try {
+      const store = await ports.saved(), saved = await store.read();
+      if (saved.status === 'saved' && saved.enabled === true) { const { status: _, ...cfg } = saved; await store.save({ ...cfg, enabled: false }); }
+    } catch { /* the receiver is stopped either way */ }
     if (current()) info(ctx, 'Ferry disconnected. Pi sessions and Telegram are unchanged.');
-  };
-  command('ferry-disconnect', 'Stop only the Ferry receiver and withdraw its sessions', disconnect);
+  });
   command('ferry-unshare', 'Withdraw only this unselected session; keep the Ferry receiver running', async (ctx, current) => {
     const a = host[service];
     if (!connected(a)) return info(ctx, a ? `Ferry: ${a.status}. Nothing was withdrawn.` : 'Ferry is disconnected.');
@@ -212,7 +315,6 @@ export function registerFerryExtension(pi, ports = defaultPorts, host = globalTh
       if (exact(a.web, ctx) !== w) return refused('stale');
       const result = a.pi.unpublish(w); // Recheck grant, selection and operation fences after the UI yield.
       if (result !== 'withdrawn') return refused(result);
-      published = undefined; ctx.ui.setStatus?.('ferry', undefined);
       info(ctx, 'This session is no longer shared. The Ferry receiver and other shares are unchanged.');
     } finally { a.withdrawing.delete(w); }
   });
@@ -240,18 +342,12 @@ export function registerFerryExtension(pi, ports = defaultPorts, host = globalTh
     return { message: { customType: 'ferry.context', content, display: false, details: { nonce: event.message.details.nonce } } };
   });
   pi.on('agent_end', () => { offeredOutput = undefined; });
-  const invalidate = (_event, ctx) => {
-    const ending = generation, a = host[service];
-    generation = {}; offeredOutput = undefined; declared = false;
-    // The setup owner fences startup. Once online it manages a process receiver:
-    // its explicit disconnect still works, but after withdrawal its lifecycle
-    // no longer owns anyone else's grant, worker or selected keepalive.
-    if (a && ((a.owner === ending && !a.done) || (published?.a === a && a.pi.isPublished(published.w)) || a.pi?.isPublished(exact(a.web, ctx)))) {
-      // Local lifecycle, including same-ID branch changes, must never silently retarget outstanding Ferry work.
-      a.status = 'disconnecting'; a.controller.abort(); ctx.ui?.setStatus?.('ferry', undefined);
-    }
-    published = undefined;
-  };
+  // Local session lifecycle only resets this instance. The process receiver keeps
+  // running: outstanding turns stay fenced by the live session and turn identity
+  // checks, and the receiver rebuilds its attachment when the selected grant goes stale.
+  const invalidate = () => { generation = {}; offeredOutput = undefined; declared = false; };
   for (const event of ['session_shutdown', 'session_before_switch', 'session_before_fork', 'session_before_tree']) pi.on(event, invalidate);
+  // After a Pi Web restart the first session that loads brings the saved receiver back.
+  pi.on('session_start', () => { void autoStart(); });
 }
 export default function ferryExtension(pi) { registerFerryExtension(pi); }

@@ -80,7 +80,9 @@ try {
   assert.match(messages(first),/Connected\. Open Agent.*Saved this Ferry server and AI token/,messages(first)); assert.ok(claims>0);
   // Saved only after the confirmed registration, owner-only, in the real profile directory.
   const saved = join(agentDir,'pi-ferry-connection.json'); assert.equal(statSync(saved).mode & 0o7777,0o600);
-  assert.deepEqual(JSON.parse(readFileSync(saved,'utf8')),{format:'pi-ferry-connection-v1',origin,token});
+  // The always-on receiver's full record: server, token file and copy, workspace, selected session, on.
+  assert.deepEqual(JSON.parse(readFileSync(saved,'utf8')),{format:'pi-ferry-connection-v1',origin,tokenFile:join(root,'.ferry-pi-private','bridge.token'),token,
+    workspace:first.cwd,session:first.sessionId,sessionFile:first.sessionFile,enabled:true});
   await status(first,/shared and selected/); await status(second,/not shared/);
   const panel = await ferry('command','/start'); assert.ok(!panel.error && panel.inline_keyboard.flat().some(b=>b.command==='/model'));
   first.inner.setSessionName('Fixture shared first'); second.inner.setSessionName('Fixture private second');

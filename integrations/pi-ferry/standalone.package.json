@@ -1,6 +1,6 @@
 {
   "name": "pi-ferry",
-  "version": "1.3.0",
+  "version": "1.4.0",
   "private": true,
   "description": "Connect an explicitly shared Pi Web session to Ferry.",
   "license": "MIT",

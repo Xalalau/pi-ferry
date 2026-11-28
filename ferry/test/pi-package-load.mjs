@@ -23,7 +23,7 @@ const ferry = extensions.find(e => e.resolvedPath === join(pkg, 'index.ts'));
 if (ferry) {
   assert.equal(ferry.sourceInfo.origin, 'package');
   assert.ok(loaded.has('ferry/pi-extension.mjs'));
-  assert.ok(!loaded.has('ferry/worker.mjs') && !ferry.handlers.has('session_start'));
+  assert.ok(!loaded.has('ferry/worker.mjs') && ferry.handlers.has('session_start')); // auto-start of an enabled saved receiver only
   // Registration alone doesn't exercise the native, lazy helper dependency closure.
   for (const name of ['worker', 'queue-controls', 'live-pi-session', 'live-pi-turn', 'live-transport', 'live-pi-web']) {
     await import(new URL(`ferry/${name}.mjs`, base));

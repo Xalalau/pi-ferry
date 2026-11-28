@@ -7,6 +7,7 @@ import { constants as fs } from 'node:fs';
 import { lstat, open, rename, unlink } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { SESSION_ID } from '../host/core.mjs';
 import { credentialLike } from './local.mjs';
 import { ferryOrigin } from './live-transport.mjs';
 
@@ -21,7 +22,13 @@ export function profileDir(env = process.env) {
   return resolve(value === '~' ? home : value.startsWith('~/') ? join(home, value.slice(2)) : value);
 }
 
-const serialize = (origin, tokenFile, token) => JSON.stringify({ format: savedConnectionFormat, origin, tokenFile, token }) + '\n';
+// Full layout: the connection plus the always-on receiver's workspace, last selected
+// session and on/off switch. The older four-key layout is still read (never auto-started).
+const keys = ['format', 'origin', 'tokenFile', 'token', 'workspace', 'session', 'sessionFile', 'enabled'];
+const legacyKeys = keys.slice(0, 4);
+const serialize = c => JSON.stringify({ format: savedConnectionFormat, origin: c.origin, tokenFile: c.tokenFile, token: c.token,
+  workspace: c.workspace, session: c.session, sessionFile: c.sessionFile, enabled: c.enabled }) + '\n';
+const legacy = (origin, tokenFile, token) => JSON.stringify({ format: savedConnectionFormat, origin, tokenFile, token }) + '\n';
 // The token file path is a hint for a later read (a rotated token written to the same
 // file wins over the saved copy); readBridgeToken still checks that file itself.
 const tokenPath = p => typeof p === 'string' && p.length <= 4096 && resolve(p) === p && !/\p{Cc}/u.test(p) && !credentialLike(p);
@@ -31,6 +38,11 @@ function usable(origin, tokenFile, token) {
     return typeof origin === 'string' && ferryOrigin(origin) === origin && tokenPath(tokenFile) &&
       typeof token === 'string' && token.length === 53 && credentialLike(token);
   } catch { return false; }
+}
+const sessionId = id => typeof id === 'string' && SESSION_ID.test(id) && !/\s/.test(id) && !credentialLike(id);
+function complete(c) {
+  return !!c && usable(c.origin, c.tokenFile, c.token) && tokenPath(c.workspace) && typeof c.enabled === 'boolean' &&
+    (c.session === null ? c.sessionFile === null : sessionId(c.session) && tokenPath(c.sessionFile));
 }
 // A real directory owned by this account or root. Group-writable profiles (shared
 // Docker volumes) are accepted: whoever can write the profile can already replace
@@ -59,16 +71,22 @@ export function savedConnection(dir = profileDir()) {
       if (bytesRead !== st.size) throw Error();
       const text = new TextDecoder('utf-8', { fatal: true }).decode(bytes.subarray(0, bytesRead));
       const data = JSON.parse(text);
-      // Strict: exactly the four keys, in the exact bytes this module writes.
-      if (!data || typeof data !== 'object' || Array.isArray(data) || Object.keys(data).length !== 4 || data.format !== savedConnectionFormat ||
-          !usable(data.origin, data.tokenFile, data.token) || text !== serialize(data.origin, data.tokenFile, data.token)) throw Error();
-      return { status: 'saved', origin: data.origin, tokenFile: data.tokenFile, token: data.token };
+      // Strict: exactly the keys of one layout, in the exact bytes this module writes.
+      if (!data || typeof data !== 'object' || Array.isArray(data) || data.format !== savedConnectionFormat) throw Error();
+      const names = Object.keys(data).join();
+      if (names === legacyKeys.join()) {
+        if (!usable(data.origin, data.tokenFile, data.token) || text !== legacy(data.origin, data.tokenFile, data.token)) throw Error();
+        return { status: 'saved', origin: data.origin, tokenFile: data.tokenFile, token: data.token, workspace: null, session: null, sessionFile: null, enabled: false };
+      }
+      if (names !== keys.join() || !complete(data) || text !== serialize(data)) throw Error();
+      const { format: _, ...connection } = data;
+      return { status: 'saved', ...connection };
     } catch { return { status: 'invalid' }; } // Never echo paths, contents or errno details.
     finally { await handle?.close().catch(() => {}); }
   }
   // Atomic replacement: an exclusive 0600 temp file in the same directory, fsync, rename.
-  async function save(origin, tokenFile, token) {
-    if (!usable(origin, tokenFile, token)) throw Error('Invalid Ferry connection.');
+  async function save(connection) {
+    if (!complete(connection)) throw Error('Invalid Ferry connection.');
     let handle, temp, created = false;
     try {
       await trustedProfile(dir);
@@ -77,7 +95,7 @@ export function savedConnection(dir = profileDir()) {
       created = true; // Only a file this call created may be removed on failure.
       // The reader requires exactly 0600; only a umask that masks owner bits needs a change.
       if (((await handle.stat()).mode & 0o7777) !== 0o600) await handle.chmod(0o600);
-      await handle.writeFile(serialize(origin, tokenFile, token));
+      await handle.writeFile(serialize(connection));
       // Node's permission model (not Pi Web's default runtime) disables fsync outright;
       // any other sync failure aborts the save.
       await handle.sync().catch(e => { if (e?.code !== 'ERR_ACCESS_DENIED') throw e; });

@@ -24,6 +24,8 @@ export async function pinnedLivePiWeb(pkg = webPackage()) {
   const directory = webSessionPorts({ ...ports, archiveState });
   return {
     findLive: ports.findLive, refreshIndex: ports.refreshIndex, archiveState,
+    // Reopen a saved Web session by exact ID and file (Web's own resolver and factory).
+    open: (id, file) => directory.open(id, file),
     // The caller authorizes the cwd/creation and confirms /new. No incoming path, trust flag or SDK replacement.
     createRegular: cwd => directory.createRegular('ferry', cwd),
     setArchived(id, archived) {
