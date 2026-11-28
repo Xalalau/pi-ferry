@@ -69,7 +69,7 @@ export function registerFerryExtension(pi, ports = defaultPorts, host = globalTh
       // prompts, never the consent dialog. Anything unusable falls back to them.
       const store = await ports.saved(); if (!live()) return;
       const saved = await store.read(); if (!live()) return;
-      let origin, token;
+      let origin, token, tokenFile;
       if (saved.status === 'saved') { try { if (net.ferryOrigin(saved.origin) === saved.origin) remembered = saved; } catch { /* unusable */ } }
       if (!remembered && saved.status !== 'none') info(ctx, unusableNotice, 'warning');
       if (remembered) origin = remembered.origin;
@@ -82,13 +82,20 @@ export function registerFerryExtension(pi, ports = defaultPorts, host = globalTh
       const plainLAN = protocol === 'http:' && !hostname.startsWith('127.') && hostname !== '[::1]';
       const yes = await ctx.ui.confirm('Give Ferry access to this Pi session?', `${origin}\n\n${remembered ? savedNote + '\n\n' : ''}${warning}${plainLAN ? '\n\n' + lanNotice : ''}`);
       if (!yes || !same()) return;
-      if (remembered) token = remembered.token;
-      else {
+      if (remembered) {
+        // A token file still at the saved path wins (e.g. a regenerated token written
+        // over it); otherwise, as after a container rebuild, use the saved copy.
+        stage = 'private AI token file';
+        tokenFile = remembered.tokenFile;
+        try { token = await ports.token(tokenFile); } catch { token = remembered.token; }
+        if (!same()) return;
+      } else {
         stage = 'private AI token file';
         const defaultFile = join(homedir(), '.ferry-pi-private', 'bridge.token');
         const path = await ctx.ui.input('Path to the private AI token FILE, not the token (Enter for default)', defaultFile);
         if (path === undefined || !same()) return;
-        token = await ports.token(path.trim() || defaultFile);
+        tokenFile = path.trim() || defaultFile;
+        token = await ports.token(tokenFile);
         if (!same()) return;
       }
       stage = 'Pi session publication';
@@ -125,8 +132,8 @@ export function registerFerryExtension(pi, ports = defaultPorts, host = globalTh
       // Persist only what a confirmed registration just used, and only when it changed.
       // A failed save never affects the running connection.
       let note = '', unsaved = false;
-      if (current() && (remembered?.origin !== origin || remembered?.token !== token)) {
-        try { await store.save(origin, token); note = ' Saved this Ferry server and AI token in this Pi profile for the next /ferry-connect; /ferry-forget removes them.'; }
+      if (current() && (remembered?.origin !== origin || remembered?.tokenFile !== tokenFile || remembered?.token !== token)) {
+        try { await store.save(origin, tokenFile, token); note = ' Saved this Ferry server and AI token in this Pi profile for the next /ferry-connect; /ferry-forget removes them.'; }
         catch { unsaved = true; }
       }
       if (same() && a.pi.publication(w) === 'selected') { ctx.ui.setStatus?.('ferry', 'Ferry: connected'); info(ctx, 'Connected. Open Agent in Ferry and send a message to this Pi session.' + note); }
@@ -135,7 +142,7 @@ export function registerFerryExtension(pi, ports = defaultPorts, host = globalTh
     } catch { if (current()) info(ctx, stage === 'Pi Web compatibility'
       ? 'Ferry could not connect (Pi Web compatibility). Could not bind this session to a single supported Pi Web runtime. No AI token was read or sent.'
       : remembered && stage === 'AI token registration'
-      ? 'Ferry could not connect (AI token registration) with the saved connection. If the AI token was regenerated or the Ferry server moved, run /ferry-forget, then /ferry-connect again.'
+      ? 'Ferry could not connect (AI token registration) with the saved connection. If the AI token was regenerated, write it to the saved token file and run /ferry-connect again. If the Ferry server moved, run /ferry-forget, then /ferry-connect.'
       : `Ferry could not connect (${stage}). Verify the Ferry address, AI token and file permissions. No automatic retry.`, 'error'); }
     finally { if (!a.done) { try { await a.pi?.close(); } finally { dispose(); } } }
   });

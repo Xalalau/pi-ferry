@@ -252,7 +252,7 @@ test('a confirmed registration saves the server and token once; the next connect
   assert.match(await a.call('ferry-connect'), /^Connected\..*Saved this Ferry server and AI token in this Pi profile.*\/ferry-forget removes them\.$/);
   assert.equal(prompts.length, 2);
   const saved = await stat(file); assert.equal(saved.mode & 0o7777, 0o600); assert.equal(saved.uid, process.geteuid());
-  assert.equal(await readFile(file, 'utf8'), JSON.stringify({ format: 'pi-ferry-connection-v1', origin: lan, token: savedToken }) + '\n');
+  assert.equal(await readFile(file, 'utf8'), JSON.stringify({ format: 'pi-ferry-connection-v1', origin: lan, tokenFile: '/private/token.file', token: savedToken }) + '\n');
   await a.call('ferry-disconnect');
   prompts.length = 0; a.checks.length = 0;
   assert.equal(await a.call('ferry-connect'), 'Connected. Open Agent in Ferry and send a message to this Pi session.');
@@ -260,7 +260,8 @@ test('a confirmed registration saves the server and token once; the next connect
   assert.match(a.checks[0], /^Give Ferry access to this Pi session\? http:\/\/192\.168\.1\.5:42817\n\nSaved connection\. To change the Ferry server or AI token, run \/ferry-forget/);
   assert.match(a.checks[0], /tools and permissions/); assert.match(a.checks[0], /Unencrypted private network/);
   assert.equal((await stat(file)).ino, saved.ino, 'unchanged data is not rewritten');
-  assert.deepEqual(f.log.filter(e => e.startsWith('token:')), ['token:/private/token.file']);
+  // The saved path is read again (no prompt); its token is unchanged, so nothing is rewritten.
+  assert.deepEqual(f.log.filter(e => e.startsWith('token:')), ['token:/private/token.file', 'token:/private/token.file']);
   assert.deepEqual(f.log.filter(e => e.startsWith('claim:')), [`claim:${lan}`, `claim:${lan}`]);
   await a.call('ferry-disconnect');
   // Declining the single dialog shares nothing and sends nothing.
@@ -274,21 +275,42 @@ test('registration failure saves nothing; with a saved connection it points to /
   const first = await a.call('ferry-connect');
   assert.match(first, /could not connect \(AI token registration\)/); assert.doesNotMatch(first, /ferry-forget|private/);
   assert.deepEqual(await store.read(), { status: 'none' });
-  await store.save(lan, savedToken); const before = await readFile(file);
-  assert.match(await a.call('ferry-connect'), /AI token registration\) with the saved connection\. If the AI token was regenerated or the Ferry server moved, run \/ferry-forget, then \/ferry-connect again\./);
+  await store.save(lan, '/private/token.file', savedToken); const before = await readFile(file);
+  assert.match(await a.call('ferry-connect'), /AI token registration\) with the saved connection\. If the AI token was regenerated, write it to the saved token file and run \/ferry-connect again\. If the Ferry server moved, run \/ferry-forget, then \/ferry-connect\./);
   assert.deepEqual(await readFile(file), before); assert.match(await a.call('ferry-status'), /disconnected/);
 });
 
 test('an unusable saved file warns once, falls back to both prompts and is replaced only after confirmed registration', async t => {
   for (const damage of [file => chmod(file, 0o644), file => writeFile(file, '{"format":"pi-ferry-connection-v1"}\n')]) {
     const { a, store, prompts, file } = await savedFixture(t);
-    await store.save(lan, savedToken); await damage(file);
+    await store.save(lan, '/private/token.file', savedToken); await damage(file);
     const notices = a.notices.length;
     assert.match(await a.call('ferry-connect'), /^Connected\..*Saved this Ferry server/);
     assert.deepEqual(a.notices.slice(notices).filter(n => /unusable/.test(n)).length, 1); assert.equal(prompts.length, 2);
     assert.equal((await stat(file)).mode & 0o7777, 0o600); assert.equal((await store.read()).status, 'saved');
     await a.call('ferry-disconnect');
   }
+});
+
+test('a saved connection prefers a readable token file at the saved path and falls back to the saved copy', async t => {
+  const { f, a, store, prompts, file } = await savedFixture(t);
+  await a.call('ferry-connect'); await a.call('ferry-disconnect');
+  // A regenerated token written over the same file is used and replaces the saved copy.
+  const rotated = 'ferry_int_' + 'R'.repeat(43), seen = [];
+  const transport = f.ports.network;
+  f.ports.network = async () => { const n = await transport(); return { ...n, liveBridgeTransport: (o, k) => { seen.push(k); return n.liveBridgeTransport(o, k); } }; };
+  f.ports.token = async path => { f.log.push(`token:${path}`); return rotated; };
+  prompts.length = 0;
+  assert.match(await a.call('ferry-connect'), /^Connected\..*Saved this Ferry server and AI token/);
+  assert.deepEqual(prompts, []); assert.deepEqual(seen, [rotated]);
+  assert.deepEqual(await store.read(), { status: 'saved', origin: lan, tokenFile: '/private/token.file', token: rotated });
+  await a.call('ferry-disconnect');
+  // The file is gone (e.g. a recreated container): the saved copy still connects, nothing is rewritten.
+  const before = await stat(file);
+  f.ports.token = async path => { f.log.push(`token:${path}`); throw Error('ENOENT'); };
+  assert.equal(await a.call('ferry-connect'), 'Connected. Open Agent in Ferry and send a message to this Pi session.');
+  assert.deepEqual(prompts, []); assert.deepEqual(seen, [rotated, rotated]); assert.equal((await stat(file)).ino, before.ino);
+  await a.call('ferry-disconnect');
 });
 
 test('a failed save keeps the live connection and says so', async t => {

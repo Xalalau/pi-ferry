@@ -148,7 +148,10 @@ try {
   writeFileSync(file,rotated.token); await delay(600); assert.equal(routes.length,quiet);
   second.inner.agent.streamFunction = (m,c)=>fakeInference(second,m,c,replaced);
   await web(second,'/ferry-connect'); assert.match(notices().at(-1),/Connected\. Open Agent/);
-  const reconnected = await state(); assert.equal(reconnected.online,true); assert.equal(reconnected.media_version,registration.media_version); assert.equal(decisions().length,8);
+  const reconnected = await state(); assert.equal(reconnected.online,true); assert.equal(reconnected.media_version,registration.media_version);
+  // The saved connection replaces the origin and token-path prompts; consent is still asked, and the
+  // regenerated token written over the saved token file is the one that registered.
+  assert.deepEqual(decisions().slice(5).map(e=>e.method),['confirm']); assert.match(JSON.stringify(decisions().at(-1)),/Saved connection/);
   const restartCount = calls.length, before = results();
   cutNext = true;
   const fresh = await invoke('prompt','Answer this new prompt on the replacement activation.');
@@ -172,7 +175,8 @@ try {
   for (const name of ['tmp/pi-telegram','tmp/telegram']) assert.ok(!existsSync(join(agentDir,name)));
   const checks = () => routes.filter(path=>path==='/api/v1/ai/attachment/check').length;
   assert.equal(checks(),mediaV1 ? 3 : 0,'three claimed prompt jobs, not the clicked action, and only when negotiated');
-  assert.equal(unexpected,0); assert.deepEqual(new Set(routes),new Set(['/api/v1/ai/claim','/api/v1/ai/result',...(mediaV1 ? ['/api/v1/ai/attachment/check'] : [])]));
+  // Live progress is optional display traffic: a Ferry build without the route refuses it once per turn.
+  assert.equal(unexpected,0); assert.deepEqual(new Set(routes.filter(path=>path!=='/api/v1/ai/progress')),new Set(['/api/v1/ai/claim','/api/v1/ai/result',...(mediaV1 ? ['/api/v1/ai/attachment/check'] : [])]));
   if (withBrowser) {
     const {token}=await api(`${grants}/${grant.id}/regenerate`,device,'POST'); writeFileSync(file,token);
     await web(second,'/ferry-connect'); assert.match(notices().at(-1),/Connected\. Open Agent/);
