@@ -1,53 +1,183 @@
-// No ambient profile/network. Exercise Pi's local command lifecycle separately from worker/SDK qualification.
+// Local command lifecycle against the real grant directory; no profile, SDK, token or network.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { registerFerryExtension } from '../pi-extension.mjs';
+import { createLivePiSession } from '../live-pi-session.mjs';
 
 const gen = 'a'.repeat(32);
 function fixture() {
-  const host = {}, wrappers = new Map(), log = [], sessions = new Set(); let controller, selected, claims = 0;
+  const host = {}, wrappers = new Map(), log = []; let signal, pi, claims = 0;
   const web = { findLive: id => wrappers.get(id) };
   const ports = {
     web: async () => web,
-    network: async () => ({ ferryOrigin: value => value, liveBridgeTransport: origin => ({
-      async claim() { claims++; log.push('claim:' + origin); return { generation: gen, job: null, queue_count: 0 }; }, result() { assert.fail('no work'); },
+    network: async () => ({ ferryOrigin: String, liveBridgeTransport: origin => ({
+      async claim() { claims++; log.push('claim:' + origin); return { generation: gen, job: null, queue_count: 0 }; }, result: assert.fail,
     }) }),
     token: async path => { log.push(`token:${path}`); return 'not-a-token-for-a-real-server'; },
-    session: async () => ({ publish(w) { sessions.add(w); }, attachPublished(w) { assert.ok(sessions.has(w)); selected = w; }, isPublished: w => sessions.has(w), async close() { sessions.clear(); selected = undefined; log.push('closed'); } }),
-    async worker({ transport, signal, respectSessionBusy }) {
-      assert.ok(respectSessionBusy); controller = signal;
-      await transport.claim({ busy: false }, signal); if (!signal.aborted) await new Promise(r => signal.addEventListener('abort', r, { once: true }));
+    session: async options => {
+      const adapter = pi = createLivePiSession({ ...options, archiveState: () => ({ sessions:{} }), setArchived: assert.fail,
+        refreshIndex: assert.fail, createRegular: assert.fail, runTurn: assert.fail });
+      return { ...adapter, close() { adapter.close(); log.push('closed'); } };
+    },
+    async worker(options) {
+      assert.ok(options.respectSessionBusy); signal = options.signal;
+      await options.transport.claim({ busy: false }, signal);
+      if (!signal.aborted) await new Promise(r => signal.addEventListener('abort', r, { once: true }));
     },
   };
   function add(id, consent = true) {
-    const sm = { getSessionId: () => id, getSessionFile: () => `/fixture/${id}` };
-    wrappers.set(id, { sessionId: id, cwd: '/fixture', sessionFile: sm.getSessionFile(), inner: { sessionManager: sm }, isAlive: () => true, isChatOnly: () => false, hasSuppressedCompletionNotifications: () => false });
-    const commands = new Map(), events = new Map(), notices = [], checks = [];
-    const ctx = { sessionManager: sm, cwd: '/fixture', hasUI: true, ui: { input: async label => label.startsWith('Path') ? '/private/token.file' : 'http://192.168.1.5:42817', confirm: async (title,text) => { checks.push(title+' '+text); return consent; }, notify: s => notices.push(s), setStatus() {} } };
-    registerFerryExtension({ registerCommand(k,v) { commands.set(k, v); }, on(k,v) { events.set(k,v); } }, ports, host);
-    return { commands, events, ctx, notices, checks, call: (cmd, args='') => commands.get(cmd).handler(args,ctx), event: k => events.get(k)({},ctx) };
+    const sm = { getSessionId: () => id, getSessionFile: () => `/fixture/${id}`, getCwd: () => '/fixture', getLeafId: () => id,
+      isPersisted: () => true, getHeader: () => ({ type:'session', id, cwd:'/fixture' }) };
+    const inner = { sessionManager: sm, sessionId:id, sessionFile:sm.getSessionFile(), getSessionStats: () => ({}),
+      isIdle:true, hasPendingBashMessages:false, pendingMessageCount:0, agent:{ hasQueuedMessages: () => false } };
+    const run = { promptRunning:false, running:false, streaming:false, mutatingCommands:0, pendingPrompts:0, replacement:null,
+      waitingForMcp:false, queuedMessages:0, bashRunning:false, runningTools:0, retrying:false, compacting:false };
+    const w = { sessionId:id, cwd:'/fixture', sessionFile:sm.getSessionFile(), inner, isAlive: () => true, isChatOnly: () => false,
+      isRunning: () => run.running, hasSuppressedCompletionNotifications: () => false, async waitUntilReady() {},
+      getDebugSnapshot: () => ({ sessionId:id, state:'alive', extensions:'bound', stale:false, awaitingInput:false, pendingUiRequests:0, customUis:0, run }) };
+    wrappers.set(id,w);
+    const commands = new Map(), tools = new Map(), events = new Map(), notices = [], checks = [], statuses = [];
+    const ctx = { sessionManager: sm, cwd: '/fixture', hasUI: true, ui: {
+      input: async label => label.startsWith('Path') ? '/private/token.file' : 'http://192.168.1.5:42817',
+      confirm: async (title,text) => { checks.push(title+' '+text); return consent; }, notify: s => notices.push(s), setStatus: (_,s) => statuses.push(s),
+    } };
+    registerFerryExtension({ registerTool(t) { tools.set(t.name,t); }, registerCommand(k,v) { commands.set(k,v); }, on(k,v) { events.set(k,v); } }, ports, host);
+    const call = async (cmd, args='') => { await commands.get(cmd).handler(args,ctx); return notices.at(-1); };
+    return { commands, tools, ctx, notices, checks, statuses, w, run, call, event: k => events.get(k)({},ctx) };
   }
-  return { add, wrappers, log, sessions, ports, get controller() { return controller; }, get selected() { return selected; }, get claims() { return claims; } };
+  return { add, wrappers, log, ports, get pi() { return pi; }, get signal() { return signal; }, get claims() { return claims; } };
 }
 
-test('Ferry registers only its own commands; cancellation, pasted arguments and non-Web contexts never read the credential', async () => {
+test('Ferry registers its own commands and one guarded artifact tool; cancellation, pasted arguments and non-Web contexts never read the credential', async () => {
   const f = fixture(), p = f.add('first-fixture', false);
   assert.deepEqual([...p.commands.keys()].sort(), ['ferry-connect','ferry-disconnect','ferry-share','ferry-status','ferry-unshare']); assert.deepEqual(f.log, []);
+  assert.deepEqual([...p.tools.keys()], ['ferry_attach']);
+  const tool = p.tools.get('ferry_attach');
+  assert.deepEqual(tool.prepareLoadout(), {hiddenDeclarations:['ferry_attach']});
+  let looked = false;
+  await assert.rejects(tool.execute('ambient',{ get paths() { looked = true; } }), /Ferry attachment refused/);
+  assert.equal(looked,false);
   await p.call('ferry-connect', 'never echo a pasted value'); assert.ok(!p.notices.join().includes('never echo'));
   await p.call('ferry-connect'); assert.equal(p.checks.length,1); assert.match(p.checks[0],/Unencrypted private network/); assert.match(p.checks[0],/tools and permissions/);
-  f.wrappers.clear(); await p.call('ferry-connect'); assert.match(p.notices.at(-1),/regular session/);
+  f.wrappers.clear(); assert.match(await p.call('ferry-connect'),/regular session/);
   p.ctx.hasUI = false; await p.call('ferry-connect'); assert.deepEqual(f.log, []);
 });
 
-test('one worker; other sessions do not inherit publication, overtake or tear down the owner', async () => {
+test('one receiver; foreign sessions cannot overtake or disconnect it; published session lifecycle still fails closed', async () => {
   const f = fixture(), a = f.add('first-fixture'), b = f.add('second-fixture'), stranger = f.add('other-fixture');
-  await a.call('ferry-connect'); assert.equal(f.claims,1); assert.equal(f.selected.sessionId,'first-fixture'); assert.match(a.notices.at(-1),/Connected/);
-  await b.call('ferry-status'); assert.match(b.notices.at(-1), /not shared/); await b.call('ferry-disconnect'); assert.ok(!f.controller.aborted);
-  await b.call('ferry-connect'); assert.equal(f.claims,1); await b.call('ferry-share'); assert.equal(f.sessions.size,2);
-  assert.equal(f.selected.sessionId,'first-fixture'); stranger.event('session_shutdown'); assert.ok(!f.controller.aborted);
-  b.event('session_before_tree'); assert.ok(f.controller.aborted); await new Promise(setImmediate);
-  assert.deepEqual(f.log,['token:/private/token.file','claim:http://192.168.1.5:42817','closed']); assert.equal(f.sessions.size,0);
-  await a.call('ferry-connect'); await a.call('ferry-disconnect'); assert.equal(f.claims,2); assert.equal(f.sessions.size,0);
+  assert.match(await a.call('ferry-connect'),/Connected/); assert.equal(f.claims,1); assert.equal(f.pi.info().id,a.w.sessionId);
+  assert.match(await b.call('ferry-status'),/not shared/); await b.call('ferry-disconnect'); assert.ok(!f.signal.aborted);
+  await b.call('ferry-connect'); assert.equal(f.claims,1); await b.call('ferry-share'); assert.equal(f.pi.listSessions().length,2);
+  assert.equal(f.pi.info().id,a.w.sessionId); stranger.event('session_shutdown'); assert.ok(!f.signal.aborted);
+  b.event('session_before_tree'); assert.ok(f.signal.aborted); await new Promise(setImmediate);
+  assert.deepEqual(f.log,['token:/private/token.file','claim:http://192.168.1.5:42817','closed']); assert.equal(f.pi.listSessions().length,0);
+  // Neither A's old 'Connected' nor B's old 'Shared' notification is current state.
+  for (const p of [a,b,stranger]) assert.match(await p.call('ferry-status'),/^Ferry is disconnected/);
+  await a.call('ferry-connect'); await a.call('ferry-disconnect'); assert.equal(f.claims,2); assert.equal(f.pi.listSessions().length,0);
+});
+
+test('B shared, then A force-disconnects: status in B must not replay its last share notice', async () => {
+  const f = fixture(), a = f.add('first-fixture'), b = f.add('second-fixture');
+  await a.call('ferry-connect'); assert.match(await b.call('ferry-share'),/^Shared/);
+  assert.match(await a.call('ferry-disconnect'),/Ferry disconnected/); assert.match(await b.call('ferry-status'),/^Ferry is disconnected/);
+  await a.call('ferry-connect'); assert.match(await b.call('ferry-status'),/connected.*not shared/); await a.call('ferry-disconnect');
+});
+
+test('B selected: refuse even after queue_count=0. Switch to A or detach in Ferry, then withdraw just B in Web', async () => {
+  for (const detach of [false,true]) {
+    const f = fixture(), a = f.add('first-fixture'), b = f.add('second-fixture');
+    await a.call('ferry-connect'); await b.call('ferry-share'); await f.pi.selectSession(b.w.sessionId);
+    assert.match(await a.call('ferry-status'),/connected.*shared but not selected/);
+    assert.match(await b.call('ferry-status'),/shared and selected/);
+    const before = b.checks.length;
+    assert.match(await b.call('ferry-unshare'),/Send \/disconnect inside Ferry.*receipt.*select another.*\/ferry-unshare/);
+    assert.equal(b.checks.length,before); assert.equal(f.pi.info().id,b.w.sessionId);
+    if (detach) await f.pi.disconnect(); else await f.pi.selectSession(a.w.sessionId);
+    Object.assign(b.run,{ mutatingCommands:1, promptRunning:true, running:true }); // real Web slash-command slot
+    assert.match(await b.call('ferry-unshare'),/no longer shared/);
+    assert.deepEqual(f.pi.listSessions().map(s=>s.id),[a.w.sessionId]); assert.equal(f.pi.info().id,detach ? null : a.w.sessionId);
+    assert.match(await b.call('ferry-status'),/connected.*not shared/); assert.match(await b.call('ferry-share'),/withdrawn.*\/ferry-disconnect/);
+    await assert.rejects(f.pi.selectSession(b.w.sessionId)); await b.call('ferry-disconnect');
+    for (const hook of ['session_before_fork','session_before_tree','session_before_switch','session_shutdown']) b.event(hook);
+    assert.equal(f.signal.aborted,false); assert.equal(f.claims,1); await a.call('ferry-disconnect');
+    assert.match(await b.call('ferry-status'),/disconnected/);
+    await b.call('ferry-connect'); assert.match(await b.call('ferry-status'),/shared and selected/); await b.call('ferry-disconnect');
+  }
+});
+
+test('withdrawn setup owner can shut down without stopping the receiver or touching the selected peer', async () => {
+  const f = fixture(), a = f.add('first-fixture'), b = f.add('second-fixture');
+  await a.call('ferry-connect'); await b.call('ferry-share'); await f.pi.selectSession(b.w.sessionId);
+  assert.match(await a.call('ferry-unshare'),/no longer shared/); assert.equal(a.statuses.at(-1),undefined);
+  for (const event of ['session_before_switch','session_before_tree','session_before_fork','session_shutdown']) a.event(event);
+  assert.equal(f.signal.aborted,false); assert.match(await b.call('ferry-status'),/shared and selected/);
+  assert.match(await a.call('ferry-disconnect'),/No Ferry connection managed/); // no owner role inherited across lifecycle
+  const successor = f.add(a.w.sessionId); assert.match(await successor.call('ferry-share'),/withdrawn.*reconnect/);
+  await successor.call('ferry-disconnect'); assert.equal(f.signal.aborted,false);
+  await b.call('ferry-disconnect'); assert.equal(f.signal.aborted,true); assert.match(await b.call('ferry-status'),/disconnected/);
+});
+
+test('only /ferry-share templates in the exact shared session can grant (or clear) its separate template consent', async () => {
+  const f = fixture(), a = f.add('first-fixture'), b = f.add('second-fixture');
+  a.w.inner.promptTemplates = [{ name:'public', content:'Actual loaded template.' }];
+  await a.call('ferry-connect');
+  assert.equal(f.pi.templateSnapshot(),undefined);
+  b.ctx.ui.input = assert.fail; assert.match(await b.call('ferry-share','templates'),/Publish this session first/);
+  a.ctx.ui.input = async () => 'public';
+  assert.match(await a.call('ferry-share','templates public'),/without arguments/); assert.equal(f.pi.templateSnapshot(),undefined);
+  assert.match(await a.call('ferry-share','templates'),/approved/);
+  assert.match(a.checks.at(-1),/full contents.*[\s\S]*shared Ferry Agent timeline[\s\S]*Actual loaded template/);
+  const snapshot = f.pi.templateSnapshot(); assert.ok(snapshot.current());
+  a.ctx.ui.input = async () => ''; await a.call('ferry-share','templates'); assert.ok(!snapshot.current());
+  a.ctx.ui.input = async () => 'public'; const gate = Promise.withResolvers(), entered = Promise.withResolvers();
+  a.ctx.ui.confirm = () => { entered.resolve(); return gate.promise; };
+  const pending = a.call('ferry-share','templates'); await entered.promise;
+  f.add(a.w.sessionId); gate.resolve(true); await pending;
+  assert.equal(f.pi.templateSnapshot(),undefined); a.event('session_shutdown');
+});
+
+test('withdrawal confirmation cannot cross selection, contested confirmation, control, wrapper or activation changes', async () => {
+  for (const race of ['select','control','replace','reconnect']) {
+    const f = fixture(), a = f.add('first-fixture'), b = f.add('second-fixture');
+    await a.call('ferry-connect'); await b.call('ferry-share');
+    const gate = Promise.withResolvers(); b.ctx.ui.confirm = () => gate.promise;
+    const withdrawing = b.call('ferry-unshare'); assert.match(await b.call('ferry-unshare'),/refused/);
+    let release;
+    if (race === 'select') await f.pi.selectSession(b.w.sessionId);
+    if (race === 'control') release = f.pi.holdControl();
+    if (race === 'replace') f.add(b.w.sessionId); // same ID and file, different wrapper, SDK and manager
+    if (race === 'reconnect') {
+      await a.call('ferry-disconnect'); await a.call('ferry-connect'); b.ctx.ui.confirm = async () => true; await b.call('ferry-share');
+    }
+    gate.resolve(true); await withdrawing; release?.();
+    assert.ok(f.pi.isPublished(b.w)); assert.equal(f.signal.aborted,false); assert.ok(!b.notices.some(s=>s.includes('no longer shared')));
+    if (race === 'replace') assert.match(await b.call('ferry-status'),/not shared/);
+    await a.call('ferry-disconnect');
+  }
+});
+
+test('explicit force-disconnect still works from the original owner after withdrawal, even with no shared sessions', async () => {
+  const f = fixture(), a = f.add('first-fixture');
+  await a.call('ferry-connect'); await f.pi.disconnect(); await a.call('ferry-unshare');
+  assert.equal(f.pi.listSessions().length,0); assert.match(await a.call('ferry-status'),/connected.*not shared/);
+  assert.match(await a.call('ferry-disconnect'),/Ferry disconnected/); assert.equal(f.signal.aborted,true);
+});
+
+test('loss of a non-owner grant during force-disconnect confirmation cannot tear down the receiver', async () => {
+  const f = fixture(), a = f.add('first-fixture'), b = f.add('second-fixture');
+  await a.call('ferry-connect'); await b.call('ferry-share');
+  const gate = Promise.withResolvers(); b.ctx.ui.confirm = () => gate.promise;
+  const stopping = b.call('ferry-disconnect'); b.ctx.ui.confirm = async () => true; await b.call('ferry-unshare');
+  gate.resolve(true); await stopping; assert.equal(f.signal.aborted,false);
+  await a.call('ferry-disconnect'); assert.equal(f.signal.aborted,true);
+});
+
+test('worker failure is reported once; status is disconnected, not the error or an earlier success', async () => {
+  const f = fixture(), a = f.add('first-fixture'), lost = Promise.withResolvers();
+  f.ports.worker = async ({transport,signal}) => { await transport.claim({},signal); await lost.promise; throw Error('sensitive transport detail'); };
+  await a.call('ferry-connect'); lost.resolve(); await new Promise(setImmediate);
+  assert.match(a.notices.at(-1),/unconfirmed.*nothing will be replayed/); assert.doesNotMatch(a.notices.join(),/sensitive/);
+  assert.match(await a.call('ferry-status'),/^Ferry is disconnected/); assert.equal(f.claims,1);
 });
 
 test('changed owner during confirmation never publishes or reads the token; failed registration is not online', async () => {
@@ -55,5 +185,6 @@ test('changed owner during confirmation never publishes or reads the token; fail
   p.ctx.ui.confirm = async () => { p.event('session_shutdown'); return true; }; await p.call('ferry-connect'); assert.deepEqual(f.log,[]);
   p.ctx.ui.confirm = async () => true;
   f.ports.network = async () => ({ ferryOrigin: String, liveBridgeTransport: () => ({ claim: async () => ({ job: { text:'unexpected' }, generation:gen,queue_count:0 }) }) });
-  await p.call('ferry-connect'); assert.ok(!p.notices.includes('Connected.')); assert.match(p.notices.at(-1), /could not connect.*registration/i); assert.equal(f.sessions.size,0);
+  assert.match(await p.call('ferry-connect'),/could not connect.*registration/i); assert.equal(f.pi.listSessions().length,0);
+  assert.match(await p.call('ferry-status'),/disconnected/);
 });

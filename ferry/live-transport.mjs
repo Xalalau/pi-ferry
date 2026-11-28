@@ -3,6 +3,8 @@ import dns from 'node:dns';
 import http from 'node:http';
 import https from 'node:https';
 import { isIPv4 } from 'node:net';
+import { Readable } from 'node:stream';
+import { maxFile, mediaCheck as check, mediaId, multipart } from './media.mjs';
 import { boundedResponse, credentialLike } from './local.mjs';
 
 function privateAddress(host) {
@@ -42,36 +44,61 @@ function privateLookup(host, _options, done) {
 }
 
 const limit = 512 * 1024;
+const scoped = (data, fields) => data && Object.keys(data).length === fields.length && fields.every(k => Object.hasOwn(data,k) && mediaId(data[k]));
+const leaseFields = ['client_id','generation','id','lease'];
 export function liveBridgeTransport(origin, token) {
   const target = ferryOrigin(origin);
   if (typeof token !== 'string' || token.length !== 53 || !credentialLike(token)) throw Error('Invalid Ferry bridge credential.');
   const client = target.startsWith('https://') ? https : http;
   // Do not inherit the Web host's global agents, proxy policy or TLS session cache.
   const agent = new client.Agent({ keepAlive: false, maxCachedSessions: 0, proxyEnv: {} });
-  const send = async (path, data, signal) => {
-    let req;
+  const send = async (path, data, signal, { files, size, offer, admission } = {}) => {
+    let req, stream;
     try {
-      const deadline = AbortSignal.timeout(5000);
+      const binary = size !== undefined;
+      const deadline = AbortSignal.timeout(binary || files ? 60000 : 5000);
       const live = signal === undefined ? deadline : AbortSignal.any([signal, deadline]);
       live.throwIfAborted();
-      const body = JSON.stringify(data);
-      if (Buffer.byteLength(body) > limit) throw Error();
+      if (binary) check(Number.isSafeInteger(size) && size >= 0 && size <= maxFile &&
+        scoped(data,[...leaseFields,'file_id']));
+      if (admission) check(scoped(data,leaseFields));
+      const body = files ? multipart(data, files) : JSON.stringify(data);
+      if (!files && Buffer.byteLength(body) > limit) throw Error();
       req = client.request(target + path, { agent, method: 'POST', signal: live,
         lookup: privateLookup, autoSelectFamily: false, rejectUnauthorized: true, maxHeaderSize: 16 * 1024,
-        headers: { 'Content-Type': 'application/json', Accept: 'application/json', Authorization: `Bearer ${token}` } });
+        headers: { 'Content-Type': files ? body.type : 'application/json', Accept: binary ? 'application/octet-stream' : 'application/json',
+          ...(offer && { 'X-Ferry-AI-Media': '1' }), ...(files && { 'Content-Length': body.size }), Authorization: `Bearer ${token}` } });
       const res = await new Promise((ok, fail) => {
         req.on('error', fail);
         req.once('response', ok);
         req.once('close', () => fail(Error())); // Includes an unsolicited protocol upgrade (no response event).
-        req.end(body);
+        if (files) { stream = Readable.fromWeb(body.stream()); stream.once('error', e => req.destroy(e)); stream.pipe(req); }
+        else req.end(body);
       });
-      const bytes = await boundedResponse(res, 'application/json', limit);
-      return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
+      if (binary) {
+        check(res.statusCode === 200 && res.headers['content-type']?.split(';')[0].trim() === 'application/octet-stream' && !res.headers['content-encoding'] &&
+          (res.headers['content-length'] === undefined || res.headers['content-length'] === String(size)));
+        const bytes = Buffer.alloc(size); let at = 0;
+        for await (const chunk of res) { check(at + chunk.length <= size); chunk.copy(bytes,at); at += chunk.length; }
+        check(at === size && res.complete); return bytes;
+      }
+      if (files || admission) check(res.statusCode === 200);
+      if (admission) check(!res.headers['content-encoding']);
+      const bytes = await boundedResponse(res, 'application/json', admission ? 256 : limit);
+      const json = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+      if (admission) {
+        // Only the exact positive envelope; also reject duplicate/conflicting keys.
+        check(res.complete && /^[ \t\r\n]*\{[ \t\r\n]*"authorized"[ \t\r\n]*:[ \t\r\n]*true[ \t\r\n]*\}[ \t\r\n]*$/.test(json) && JSON.parse(json).authorized === true);
+        return true;
+      }
+      return JSON.parse(json);
     } catch {
       // Parser, DNS, TLS, socket and abort errors can all carry operator/server data.
       throw Error('Ferry request failed.');
-    } finally { req?.destroy(); }
+    } finally { stream?.destroy(); req?.destroy(); }
   };
-  return { claim: (data, signal) => send('/api/v1/ai/claim', data, signal),
-    result: (data, signal) => send('/api/v1/ai/result', data, signal) };
+  return { claim: (data, signal, offer) => send('/api/v1/ai/claim', data, signal, { offer: offer === true && data?.controls_version === 2 }),
+    attachment: (data, size, signal) => send('/api/v1/ai/attachment', data, signal, { size: size ?? NaN }),
+    attachmentCheck: (scope, signal) => send('/api/v1/ai/attachment/check', scope, signal, { admission:true }),
+    result: (data, signal, files) => send('/api/v1/ai/result', data, signal, { files }) };
 }

@@ -2,10 +2,10 @@
 
 ## Use Ferry with Pi
 
-- [Connect your running Pi Web](../README.md#connect-your-running-pi-web) — publish a real session, with its existing model, tools and context, using the dedicated [Ferry extension installer](ferry-pi-install.md). No Telegram token or replacement.
-
-- [Standalone quickstart](../README.md#standalone-worker) — in Ferry’s Integrations settings, turn on **AI compatibility**, generate an **AI token**, and use it to start pi-ferry. Ordinary **API tokens** are for scripts and apps, not the connector.
-- [Connector reference](../ferry/README.md) — invocation, local model interface, job and reply behavior, offline diagnosis, tests and dependency notices.
+- [Connect your running Pi Web](../README.md#connect-your-running-pi-web) — publish a real session, with its existing model, tools and context, using the dedicated [Ferry extension installer](ferry-pi-install.md). No second model or Telegram token.
+- [Choose, withdraw or stop](../README.md#choose-withdraw-or-stop) — distinguish the selected conversation, locally shared sessions and the whole receiver.
+- [Sending and returning files](../integrations/pi-ferry/PACKAGE.md#sending-and-returning-files) — ordered files, image input, generated downloads and shared-session privacy. [Local speech](ferry-voice.md) explains per-session consent, optional STT/TTS providers and voice modes.
+- [Standalone quickstart](../ferry/README.md#standalone-quickstart) — run a separate tool-free worker with a loopback inference server. The [launch contract](../ferry/README.md#launch-contract), [controls](../ferry/README.md#standalone-commands) and [diagnostics](../ferry/README.md#stop-and-diagnose) apply to that worker.
 - [Ferry Web and Server guide](https://github.com/Xalalau/ferry/blob/main/docs/user-guide.md#ai-compatibility) — **AI compatibility**, the shared Agent timeline and receipts. The [wire protocol](https://github.com/Xalalau/ferry/blob/main/docs/ai-connector-protocol.md) is open to any compatible connector.
 - [Restricted Pi Web source integration](ferry-web-host.md) — optional tool-free wrappers for integrators with a controlled constructor. This is separate from connecting an actual Pi Web session.
 

@@ -14,7 +14,7 @@ const optionalStat = path => lstatSync(path, { throwIfNoEntry: false });
 
 // Live Pi Web adapter only. Deliberately omit CLI, isolated provider, Web
 // service/Telegram entrypoints, config, native binaries, and the root manifest.
-const ferry = `controls live-pi-session live-pi-turn live-pi-web live-transport local pi-extension queue-controls views web-host worker`;
+const ferry = `controls live-pi-session live-pi-turn live-pi-web live-templates live-transport local media media-stage media-tool pi-extension queue-controls views voice voice-provider voice-settings web-host worker`;
 const host = `core navigation owner-controls pi-web web-directory`;
 const helpers = `bus-transport channel-posts commands config delivery generative-apps journal keyboard locks loop-lag machine media menu-model menu-queue menu-settings menu-status menu-thinking model outbound-attachments outbound-buttons outbound-markup paths pi polling process-identity prompts queue rendering replies sections status target telegram-api time-injection turns updates voice wire workspace-admission`;
 const box = 'node_modules/@sinclair/typebox';
@@ -28,10 +28,12 @@ function fileBytes(path, installed = false) {
       (installed && (s.uid !== process.geteuid() || (s.mode & 0o7777) !== 0o600))) refuse('Expected an unlinked regular snapshot file with trusted permissions.');
   return readFileSync(path);
 }
+// Only trusted, literal allowlist paths (or entries checked by the TypeBox subtree digest).
+export function sourceBytes(relative) { return fileBytes(join(checkout, relative)); }
 function sortedEntries(map) { return [...map.keys()].sort().map(name => [name, digest(map.get(name))]); }
-function snapshot() {
+export function snapshot() {
   const files = new Map();
-  const copy = (src, dest = `runtime/${src}`) => files.set(dest, fileBytes(join(checkout, src)));
+  const copy = (src, dest = `runtime/${src}`) => files.set(dest, sourceBytes(src));
   copy('integrations/pi-ferry/index.ts', 'index.ts');
   copy('LICENSE'); copy('ferry/NOTICE');
   for (const [dir, list, suffix] of [['ferry', ferry, 'mjs'], ['host', host, 'mjs'], ['dist/lib', helpers, 'js']]) {
@@ -40,7 +42,7 @@ function snapshot() {
   files.set('runtime/package.json', Buffer.from('{"private":true,"type":"module"}\n'));
 
   const es = new Map();
-  const add = name => es.set(name, fileBytes(join(checkout, box, name)));
+  const add = name => es.set(name, sourceBytes(`${box}/${name}`));
   function walk(dir) {
     const path = join(checkout, box, dir);
     if (realpathSync(path) !== path) refuse('Indirect TypeBox distribution.');
@@ -147,9 +149,11 @@ function main(args) {
   }
   console.log(JSON.stringify({ action, target: dest.target, sha256: expected }));
 }
-try { main(process.argv.slice(2)); }
-catch (e) {
-  // Never echo argv (including accidental credentials), source text or receipt contents.
-  console.error('Ferry installer refused:', e.code || (e.constructor === Error ? e.message : 'Invalid installation.'));
-  process.exitCode = 1;
+if (import.meta.main) {
+  try { main(process.argv.slice(2)); }
+  catch (e) {
+    // Never echo argv (including accidental credentials), source text or receipt contents.
+    console.error('Ferry installer refused:', e.code || (e.constructor === Error ? e.message : 'Invalid installation.'));
+    process.exitCode = 1;
+  }
 }

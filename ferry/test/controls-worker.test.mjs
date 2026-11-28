@@ -1,7 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
-import { setTimeout as delay } from 'node:timers/promises';
 import { runWorker } from '../worker.mjs';
 import { createControls } from '../controls.mjs';
 import { controlCommand } from '../views.mjs';
@@ -25,9 +24,9 @@ function run(pi, t, ack = async () => {}) {
     },
   }});
   t.after(async()=>{stop.abort();await done;});
-  return {claims, submit(text,{kind='command',queued=0,cleared}={}) {
+  return {claims, submit(text,{kind='command',queued=0,ready,cleared}={}) {
     const id=key(),lease=key(), receipt=Promise.withResolvers(); receipts.set(id,{...receipt,lease});
-    jobs.push({job:{id,lease,kind,text},queue_count:queued,cleared_count:cleared}); return Promise.race([receipt.promise,done.then(()=>assert.fail('worker exited early'))]);
+    jobs.push({job:{id,lease,kind,text},queue_count:queued,queue_ready_count:ready,cleared_count:cleared}); return Promise.race([receipt.promise,done.then(()=>assert.fail('worker exited early'))]);
   }};
 }
 
@@ -41,6 +40,7 @@ test('wire: continuation uses native literal and exclusive turn lane; next never
     }};
   const {submit,claims}=run(pi,t); const continuation=submit('/continue'); await started.promise;
   assert.match((await submit('/next',{queued:0})).text,/empty/); assert.equal(aborts,0);
+  assert.match((await submit('/next',{queued:3,ready:0})).text,/no runnable.*3 waiting/is); assert.equal(aborts,0);
   const queue=await submit('/queue',{queued:1});assert.match(queue.text,/Type \/queue clear/);assert.ok(!queue.inline_keyboard.flat().some(b=>['/queue clear','/next'].includes(b.command)));
   assert.match((await submit('/queue clear',{cleared:1})).text,/Cleared waiting turns: 1/);assert.equal(aborts,0);
   assert.match((await submit('/new',{queued:1})).text,/Idle session/);
@@ -52,10 +52,15 @@ test('wire: continuation uses native literal and exclusive turn lane; next never
 });
 
 test('settled publication in flight is not redispatched or mistaken for an overlapping command', {timeout:4000}, async t=>{
-  const gate=Promise.withResolvers(); let first=true;
-  const {submit,claims}=run({info:()=>({}),state:()=> 'idle'},t, async()=>{if(first){first=false;await gate.promise;}});
-  assert.match((await submit('/help')).text,/\/sessions/); const later=submit('/queue');
-  await delay(8);assert.ok(claims.some(c=>c.busy));gate.resolve();assert.match((await later).text,/Waiting turns/);
+  const gate=Promise.withResolvers(), overlapping=Promise.withResolvers(), drained=Promise.withResolvers();
+  let first=true, pending=0;
+  const {submit,claims}=run({info:()=>({}),state:()=> 'idle', holdControl() {
+    if (++pending===2) overlapping.resolve();
+    return () => { if (--pending===0) drained.resolve(); };
+  }},t, async()=>{assert.ok(pending>0); if(first){first=false;await gate.promise;}});
+  assert.match((await submit('/help')).text,/\/sessions/); assert.equal(pending,1); const later=submit('/queue');
+  await overlapping.promise; assert.equal(pending,2); assert.ok(claims.some(c=>c.busy));
+  gate.resolve();assert.match((await later).text,/Waiting turns/); await drained.promise; assert.equal(pending,0);
 });
 
 test('source split: model prompt that resembles /pick is always literal; spent/foreign/expired references are not executable',async()=>{

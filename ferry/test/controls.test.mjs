@@ -3,7 +3,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtemp, rm } from 'node:fs/promises';
-import { COMMANDS } from '../../host/navigation.mjs';
+import { COMMANDS, completeBotCommands, SERVICE_HELP } from '../../host/navigation.mjs';
+import { ownerControls } from '../../host/owner-controls.mjs';
 import { buildStatusReplyMarkup } from '../../dist/lib/menu-status.js';
 import { buildThinkingMenuReplyMarkup } from '../../dist/lib/menu-thinking.js';
 import { createControls } from '../controls.mjs';
@@ -68,6 +69,36 @@ test('actual isolated AgentSessions: native panels, chosen settings, confirmed c
     pi?.close(); globalThis.fetch = oldFetch; process.chdir(cwd); for (const k of Object.keys(process.env)) delete process.env[k]; Object.assign(process.env,env);
     await model.close(); await rm(scratch,{recursive:true,force:true});
   }
+});
+
+test('only the live Ferry panel and catalogue describe shared Pi Web controls', async () => {
+  const pi = { info: () => ({ id: 'ferry-help', model: 'fixture', thinking: 'off' }), state: () => 'idle' };
+  const standalone = createControls(pi), live = createControls({ ...pi, mode: 'live-pi' });
+  const help = (await live.command('/help', base)).text;
+  assert.deepEqual(help.match(/^\/\w+(?= — )/gm), COMMANDS.map(c => '/' + c.command));
+  assert.match(help, /^\/sessions — .*shared in this activation/m);
+  assert.match(help, /^\/compact — .*manually in Pi Web.*does not start compaction/m);
+  assert.match(help, /^\/queue — .*only Ferry.*not the Pi Web or Telegram queue/m);
+  assert.match(help, /^\/abort — .*cannot cancel Pi Web or Telegram turns/m);
+  const delivery = /final text and optional follow-up buttons, not attachments, voice or tool approvals/;
+  assert.match(help, delivery);
+  assert.match(help, /In Pi Web only: \/ferry-unshare .*unselected session; \/ferry-disconnect stops the whole Ferry receiver/);
+  const panel = await live.command('/start', base), ordinary = await standalone.command('/start', base);
+  assert.match(panel.text, delivery); assert.match(panel.text, /\/help/);
+  assert.deepEqual(panel.inline_keyboard, ordinary.inline_keyboard);
+  assert.doesNotMatch(ordinary.text, /Live Pi Web/);
+  assert.equal((await live.command('/status', base)).text, ordinary.text);
+  assert.match((await standalone.command('/help', base)).text, /^\/compact — Compact context$/m);
+
+  // Exercise the Telegram owner's own /help path, including its separate command template catalogue.
+  const replies = [], native = completeBotCommands([{ command: 'review', description: 'Review a change' }]);
+  const telegram = ownerControls({ ownerId: 1, runtime: () => ({ assertOwner() {},
+    catalogue: () => native.map(c => `/${c.command} — ${c.description}`).join('\n') }),
+    reply: async text => replies.push(text), report: assert.fail });
+  await telegram({ message: { text: '/help', chat: { type: 'private', id: 1 }, from: { id: 1, is_bot: false } } }, { assertCurrent() {} });
+  assert.equal(replies.length, 2); assert.equal(replies[1], SERVICE_HELP);
+  assert.match(replies[0], /^\/review — Review a change$/m);
+  assert.match(replies[0], /^\/compact — Compact context$/m); assert.doesNotMatch(replies.join('\n'), /Ferry/);
 });
 
 test('directory port: stable 12-item page snapshots, source/expiry/replay and missing-target fences', async () => {

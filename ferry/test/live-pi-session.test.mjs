@@ -97,7 +97,7 @@ test('replacement cannot inherit authority or expose a successor, even on wrappe
     assert.deepEqual(pi.listModels(),[]); assert.equal(pi.modelDescriptor('actual-model'),undefined);
     await assert.rejects(pi.rename('invalid')); await assert.rejects(pi.selectSession(id));
     live.set(id,w); w.inner = original; assert.equal(pi.info().id,null); assert.equal(pi.isPublished(w),true);
-    assert.ok(pi.unpublish(id)); assert.equal(pi.isPublished(w),false); assert.equal(pi.state(),'detached');
+    assert.equal(pi.publication(w),'stale'); assert.equal(pi.unpublish(w),'stale'); assert.equal(pi.state(),'unavailable');
     assert.throws(() => pi.publish(w)); pi.close();
   }
 });
@@ -116,7 +116,7 @@ test('controls project only real bounded metadata and select exact configured, s
   assert.deepEqual(pi.thinkingLevels(),['off']); await pi.rename('  Via SDK  '); assert.deepEqual(w.writes,[{name:'Via SDK'}]);
   assert.ok(log.some(([method]) => method === 'refresh')); await assert.rejects(pi.rename('invisible\u200b'));
   w.inner.sessionName = 'ferry_int_' + 'x'.repeat(43); assert.equal(pi.info().name,'Published session');
-  await pi.setArchived(w.sessionId,true); assert.deepEqual(pi.listSessions(),[{id:w.sessionId,name:'Published session',archived:true}]);
+  await pi.setArchived(w.sessionId,true); assert.deepEqual(pi.listSessions(),[{id:w.sessionId,name:'Published session',archived:true,busy:false}]);
   await pi.setArchived(w.sessionId,false); assert.equal(pi.listSessions()[0].archived,false);
   pi.close();
 });
@@ -141,16 +141,14 @@ test('confirmed /new asks only the normal Web factory; peer identity, file, cont
 });
 
 test('navigation fences both ends of a readiness yield, including a completed intervening source turn', async () => {
-  for (const change of ['source','target','replace','unpublish','close']) {
+  for (const change of ['source','target','replace','close']) {
     const {pi,share,live} = fixture(), source = share('source-pi'), target = share('target-pi'); pi.attachPublished(source);
     const ready = Promise.withResolvers(); target.waitUntilReady = () => ready.promise;
     const moving = pi.selectSession(target.sessionId); await assert.rejects(pi.createSession());
     if (change === 'source') source.writes.push({other:true});
     if (change === 'target') target.snap.run.promptRunning = true;
     if (change === 'replace') live.set(target.sessionId,new Proxy({}, {get:trap}));
-    if (change === 'unpublish') pi.unpublish(target.sessionId);
-    if (change === 'close') pi.close();
-    if (change === 'close' || change === 'unpublish') await assert.rejects(moving); // no readiness/drain dependency
+    if (change === 'close') { pi.close(); await assert.rejects(moving); } // no readiness/drain dependency
     ready.resolve(); await assert.rejects(moving);
     assert.equal(pi.info().id,change === 'close' ? null : source.sessionId); pi.close();
   }
@@ -159,12 +157,53 @@ test('navigation fences both ends of a readiness yield, including a completed in
   const late = add(wrapper('late-web-pi')); factory.resolve(late); await tick(); assert.deepEqual(late.writes,[]); assert.equal(pi.isPublished(late),false);
 });
 
+test('local withdrawal refuses outstanding navigation (both ends, unrelated grants and factory yield); no cancellation', async () => {
+  const factory = Promise.withResolvers(), { pi,share,add,leases } = fixture({ createRegular: () => factory.promise });
+  const a = share('source-pi'), b = share('target-pi'), c = share('another-pi'); pi.attachPublished(a);
+  const ready = Promise.withResolvers(); b.waitUntilReady = () => ready.promise;
+  const moving = pi.selectSession(b.sessionId);
+  assert.equal(pi.unpublish(b),'busy'); assert.equal(pi.unpublish(c),'busy'); assert.equal(pi.unpublish(a),'selected');
+  ready.resolve(); await moving; assert.ok(leases.get(b).current());
+  const creating = pi.createSession(); assert.equal(pi.unpublish(a),'busy');
+  factory.resolve(add(wrapper('created-pi'))); await creating;
+  assert.equal(pi.unpublish(b),'withdrawn'); assert.equal(pi.info().id,'created-pi');
+  assert.deepEqual(pi.listSessions().map(r=>r.id),[a.sessionId,c.sessionId,'created-pi']); pi.close();
+});
+
+test('a referenced archive target, unacknowledged controls or contested Web command cannot be withdrawn', async () => {
+  const ack = Promise.withResolvers(), {pi,share,live} = fixture({setArchived: () => ack.promise});
+  const a = share('source-pi'), b = share('target-pi'); pi.attachPublished(a);
+  const saving = pi.setArchived(b.sessionId,true); assert.equal(pi.unpublish(b),'busy');
+  ack.resolve({sessions:{[b.sessionId]:{archivedAt:0}}}); await saving;
+  const release1 = pi.holdControl(), release2 = pi.holdControl(); release1(); assert.equal(pi.unpublish(b),'busy'); release2();
+  b.snap.run.mutatingCommands = 2; assert.equal(pi.unpublish(b),'busy'); b.snap.run.mutatingCommands = 1;
+  b.snap.run.running = true; b.snap.run.promptRunning = true; b.snap.run.pendingPrompts = 1; assert.equal(pi.unpublish(b),'busy');
+  b.snap.run.pendingPrompts = 0; assert.equal(pi.unpublish(b),'withdrawn'); assert.equal(pi.isPublished(b),false);
+  await assert.rejects(pi.selectSession(b.sessionId)); assert.throws(() => pi.publish(b));
+  const successor = wrapper(b.sessionId); live.set(b.sessionId,successor); assert.throws(() => pi.publish(successor));
+  assert.equal(pi.publication(successor),'retired'); assert.equal(pi.publication(b),'retired');
+  assert.deepEqual(pi.listSessions().map(r=>r.id),[a.sessionId]); pi.close();
+});
+
+test('old picker tickets and numbered snapshots do not select a successor after local withdrawal', async () => {
+  const { createControls } = await import('../controls.mjs');
+  for (const numbered of [false,true]) {
+    const {pi,share,add} = fixture(), a = share('source-pi'), b = share('target-pi'); pi.attachPublished(a);
+    const controls = createControls(pi), cmd = text => controls.command(text,{signal:signal(),busy:false,queued:0});
+    const menu = await cmd('/sessions active'), ticket = menu.inline_keyboard.flat().find(row=>row.text === '2').command;
+    assert.equal(pi.unpublish(b),'withdrawn'); assert.throws(() => pi.publish(add(wrapper(b.sessionId))));
+    // Even a new ID for which the original ID is a unique prefix is not the offered target.
+    share('target-pi-successor'); assert.ok((await cmd(numbered ? '/sessions 2' : ticket)).error);
+    assert.equal(pi.info().id,a.sessionId); pi.close();
+  }
+});
+
 test('unknown or foreign activity prevents idle work, including a single Web prompt with no queued prompts', async () => {
   const {pi,share} = fixture(), s = share('activity-pi'); pi.attachPublished(s);
   for (const [k,v] of Object.entries({promptRunning:true, queuedMessages:1, pendingPrompts:1, mutatingCommands:1, runningTools:1,
     bashRunning:true, running:true, streaming:true, retrying:true, compacting:true, replacement:'fork', waitingForMcp:true})) {
     const old = s.snap.run[k]; s.snap.run[k] = v;
-    assert.equal(pi.state(),'busy',k); await assert.rejects(pi.disconnect()); await assert.rejects(pi.run('no call',signal())); s.snap.run[k] = old;
+    assert.equal(pi.state(),'busy',k); assert.equal(pi.listSessions()[0].busy,true,k); await assert.rejects(pi.disconnect()); await assert.rejects(pi.run('no call',signal())); s.snap.run[k] = old;
   }
   delete s.snap.run.promptRunning; assert.equal(pi.state(),'busy'); pi.close();
 });
@@ -183,14 +222,39 @@ test('exact prompt mutex: no dispatch after a competing prompt, queued acquisiti
   assert.equal(calls,0);
 });
 
+test('media preflight holds admission; failed second source, interruption or intervening Web leaf cannot dispatch a partial/caption-only turn', async () => {
+  for (const fault of ['short','long','denied','changed','interrupted','none']) {
+    const gate = Promise.withResolvers(), reading = Promise.withResolvers(), cancel = new AbortController(); let calls = 0, n = 0;
+    const {pi,share} = fixture({runTurn:(_w,text,_sig,_current,stage) => {
+      calls++; assert.equal(text,''); const records = JSON.parse(stage.content[0].text.split('[attachments]\n')[1]);
+      assert.deepEqual(records.map(r=>r.name),['A.txt','B.txt']); assert.equal(stage.outputDir,undefined);
+      return {text:'confirmed'};
+    }});
+    const w = share('media-test'); pi.attachPublished(w);
+    w.inner.getActiveToolNames = () => []; // Never add tools to a restricted loadout.
+    const attachments = ['a','b'].map(letter => ({id:letter.repeat(32),name:letter.toUpperCase()+'.txt',size:1,media_type:'text/plain'}));
+    const result = pi.run('',cancel.signal,{attachments,authorize:async () => true,read:async () => { if (++n === 1) return Buffer.from('A'); reading.resolve(); return gate.promise; }});
+    await reading.promise; assert.ok(w.locked);
+    if (fault === 'changed') w.writes.push({other:true});
+    if (fault === 'interrupted') cancel.abort();
+    if (fault === 'denied') gate.reject(Error('no longer leased'));
+    else gate.resolve(Buffer.from(fault === 'short' ? '' : fault === 'long' ? 'BB' : 'B'));
+    if (fault === 'none') assert.deepEqual(await result,{text:'confirmed'}); else await assert.rejects(result);
+    assert.equal(calls,fault === 'none' ? 1 : 0); assert.equal(n,2); pi.close();
+  }
+});
+
 test('exact run result, scoped interruption, observed foreign race, revocation and shutdown', async () => {
-  for (const action of ['finish','interrupt','foreign','unpublish','close']) {
+  for (const action of ['finish','interrupt','foreign','close']) {
     const started = Promise.withResolvers(), result = Promise.withResolvers(); let passed;
     const {pi,share,leases} = fixture({ runTurn(w, text, sig, current) {
       assert.equal(text,'literal /input'); assert.equal(current(),true); assert.equal(w.locked,true);
       passed = {w,sig,current}; started.resolve(); return result.promise;
     }}), w = share('turn-owner'); pi.attachPublished(w);
+    const other = share('another-pi');
     const controller = new AbortController(), turn = pi.run('literal /input',controller.signal); await started.promise;
+    assert.equal(pi.unpublish(w),'selected'); assert.equal(pi.unpublish(other),'withdrawn');
+    assert.equal(passed.sig.aborted,false); assert.ok(leases.get(w).current());
     assert.equal(passed.w,w); assert.equal(pi.state(),'busy'); await assert.rejects(pi.createSession()); await assert.rejects(pi.setThinking('off'));
     if (action === 'finish') { result.resolve({text:'confirmed'}); assert.deepEqual(await turn,{text:'confirmed'}); }
     else if (action === 'interrupt') {
@@ -198,7 +262,6 @@ test('exact run result, scoped interruption, observed foreign race, revocation a
       result.resolve({text:'do not forward stale text',error:true,interrupted:true}); assert.deepEqual(await turn,{text:'Shared Pi turn interrupted.',error:true,interrupted:true});
     } else {
       if (action === 'foreign') { w.snap.run.promptRunning = true; assert.equal(passed.current(),false); w.snap.run.promptRunning = false; }
-      else if (action === 'unpublish') pi.unpublish(w.sessionId);
       else pi.close();
       await assert.rejects(turn); assert.equal(passed.sig.aborted,true); assert.equal(passed.current(),false); assert.equal(w.locked,false);
       if (action !== 'foreign') assert.equal(leases.size,0);

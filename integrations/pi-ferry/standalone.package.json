@@ -1,0 +1,14 @@
+{
+  "name": "pi-ferry",
+  "version": "1.1.0",
+  "private": true,
+  "description": "Connect an explicitly shared Pi Web session to Ferry.",
+  "license": "MIT",
+  "type": "module",
+  "exports": { "./voice": "./runtime/ferry/voice-provider.mjs" },
+  "keywords": ["pi-package"],
+  "engines": { "node": ">=22.19.0" },
+  "pi": { "extensions": ["./index.ts"] },
+  "files": ["index.ts", "runtime/ferry/", "runtime/host/", "runtime/dist/", "runtime/node_modules/@sinclair/typebox/", "runtime/package.json", "runtime/LICENSE"],
+  "peerDependencies": { "@earendil-works/pi-coding-agent": "*" }
+}

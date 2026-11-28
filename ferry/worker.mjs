@@ -4,12 +4,18 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { credentialLike } from './local.mjs';
 import { failure, maxTextBytes } from './views.mjs';
 import { createControls } from './controls.mjs';
+import { manifest, mediaId } from './media.mjs';
 
 const opaque = value => typeof value === 'string' && value.length > 0 && value.length <= 256 && !/[^!-~]/.test(value);
 const hexId = () => randomBytes(16).toString('hex');
-function validJob(job) {
-  return job && typeof job.id === 'string' && job.id.length === 32 && /^[0-9a-f]+$/.test(job.id) && opaque(job.lease) &&
-    ['command', 'action', 'prompt'].includes(job.kind) && typeof job.text === 'string' && job.text.trim() &&
+// Both shipped transports bound ordinary JSON requests to 5s. A serialized
+// result cannot spend Ferry's entire 15s heartbeat window waiting for its ACK.
+const orderedAckMs = 5000;
+function validJob(job, media) {
+  return job && typeof job.id === 'string' && job.id.length === 32 && /^[0-9a-f]+$/.test(job.id) && (media ? mediaId(job.lease) : opaque(job.lease)) &&
+    ['command', 'action', 'prompt'].includes(job.kind) && !Object.hasOwn(job,'file_ids') &&
+    (!Object.hasOwn(job,'attachments') || (media && job.kind === 'prompt' && Array.isArray(job.attachments))) &&
+    typeof job.text === 'string' && (job.text.trim() || (job.text === '' && job.attachments?.length)) &&
     job.text.isWellFormed() && Buffer.byteLength(job.text) <= maxTextBytes && !credentialLike(job.text);
 }
 
@@ -17,66 +23,137 @@ export async function runWorker({ transport, pi, signal, interval = 500, respect
   const client_id = hexId(), stopped = new AbortController();
   const live = AbortSignal.any([signal, stopped.signal]);
   const seen = new Set(), controls = createControls(pi);
-  let generation, active, control, lost;
+  const offer = !live.aborted && pi.mode === 'live-pi' && pi.mediaVersion === 1 && typeof transport.attachment === 'function' &&
+    typeof transport.attachmentCheck === 'function' && await (await import('./media-stage.mjs')).canStageMedia();
+  let generation, media, active, control, lost;
   const fail = () => { lost = true; stopped.abort(); };
-  const publish = async (fence, result) => {
-    live.throwIfAborted();
-    const ack = await transport.result({ ...result, ...fence }, live);
-    if (!opaque(ack?.message_id)) throw new Error('Missing publication receipt.');
+  const publish = async (fence, result, files, signal = live) => {
+    signal.throwIfAborted();
+    const ack = await transport.result({ ...result, ...fence }, signal, files);
+    if (!(media ? mediaId(ack?.message_id) : opaque(ack?.message_id))) throw new Error('Missing publication receipt.');
   };
+  // Commands and refused turns share the ordered reply slot, NOT the active
+  // model-turn slot. While this result is in flight ordinary busy polls can
+  // renew the lease and observe revocation without granting interrupt authority.
+  function orderedReply(fence, build, release) {
+    const op = control = { publishing: false };
+    op.done = (async () => {
+      const reply = await build(); live.throwIfAborted(); op.publishing = true;
+      const start = performance.now(), timeout = new AbortController();
+      const timer = setTimeout(() => timeout.abort(), orderedAckMs);
+      const deadline = AbortSignal.any([live, timeout.signal]), expired = Promise.withResolvers();
+      deadline.addEventListener('abort', expired.resolve, { once:true });
+      const timely = () => {
+        deadline.throwIfAborted();
+        if (performance.now() - start >= orderedAckMs) throw Error('Late publication receipt.');
+      };
+      try {
+        // A misbehaving transport may ignore abort or fulfill after its
+        // deadline. Observe its one attempt, never let it unlock later work.
+        const publication = publish(fence, reply, undefined, deadline).then(() => { timely(); return release?.(); });
+        await Promise.race([publication, expired.promise]); timely();
+      } finally { clearTimeout(timer); deadline.removeEventListener('abort', expired.resolve); }
+    })().catch(fail).finally(() => { if (control === op) control = undefined; });
+  }
   try {
     while (!live.aborted) {
       // A published Pi also has local/Web/Telegram writers. Do not claim their next turn as ours.
       const busy = !!(active || control) || (respectSessionBusy && pi.state() === 'busy');
-      const claim = await transport.claim({ client_id, busy, controls_version: 2 }, live);
+      const claim = await transport.claim({ client_id, busy, controls_version: 2 }, live, offer);
       live.throwIfAborted();
       if (!opaque(claim?.generation) || (generation && claim.generation !== generation) || !Number.isSafeInteger(claim.queue_count) || claim.queue_count < 0) throw new Error('Invalid or changed binding.');
-      generation = claim.generation;
+      const negotiated = offer && claim.media_version === 1;
+      if ((claim.media_version !== undefined && (!negotiated || !mediaId(claim.generation))) || (media !== undefined && negotiated !== media)) throw Error('Invalid or changed media capability.');
+      media = negotiated; generation = claim.generation;
       const job = claim.job;
       if (job !== null) {
-        if (!validJob(job) || seen.has(job.id) || seen.size >= 4096) throw new Error('Invalid or repeated claim.');
+        if (!validJob(job,media) || seen.has(job.id) || seen.size >= 4096) throw new Error('Invalid or repeated claim.');
+        const attachments = job.attachments === undefined ? undefined : Object.freeze(manifest(job.attachments));
         seen.add(job.id);
         const fence = { client_id, generation, id: job.id, lease: job.lease };
         const continuation = job.kind === 'command' && job.text === '/continue';
+        // Fence local directory withdrawal from command admission (even while
+        // draining the preceding ACK) through confirmed result publication.
+        const command = job.kind === 'command' && !continuation;
+        const releaseControl = command ? pi.holdControl?.() : undefined;
+        const turn = active; // Capture at admission, not after an ACK or Web writer transition.
         if (control) {
-          // A result may have committed on Ferry while its ACK is still in flight. Drain
-          // that exact publication, never dispatch the new claim on an unknown outcome.
-          if (!control.publishing) throw Error('Overlapping control claim refused.');
+          if (!command || !control.publishing) throw Error('Overlapping control claim refused.');
+          const origin = controls.currentId();
+          // aiQueueHead excludes a second *claimed* non-turn, not a second
+          // HTTP response in flight. At most one successor is held here. V2
+          // has no heartbeat-only request: recalling this held source could
+          // let a further busy poll lease /stop and clear work on the server.
+          // Pause claims only for the remainder of the exact bounded JSON ACK.
           await control.done; live.throwIfAborted();
+          if (controls.currentId() !== origin) throw Error('Held control session changed.');
         }
-        if (job.kind === 'command' && !continuation) {
+        if (command) {
           // Long directory operations/manual compaction must not stop heartbeats. The
           // server serializes claimed commands; no other work may start behind this one.
-          const turn = active;
           const interrupt = async () => {
             if (!turn || active !== turn || !turn.running || controls.currentId() !== turn.origin) return 'No active local turn to interrupt.';
             turn.cancel.abort(); await turn.done;
             return turn.interrupted ? 'Local turn interrupted.' : 'Local turn settled; interruption not confirmed.';
           };
-          const op = control = { publishing: false };
-          // /next may interrupt only for executable work, not a skipped receipt.
-          const queued = job.text === '/next' && claim.queue_ready_count !== undefined ? claim.queue_ready_count : claim.queue_count;
-          if (!Number.isSafeInteger(queued) || queued < 0 || queued > claim.queue_count) throw Error('Invalid waiting count.');
-          op.done = controls.command(job.text, { busy: !!turn, queued, queueSnapshot: job.text === '/queue' ? claim.queue_snapshot : undefined, cleared: claim.cleared_count, signal: live, interrupt })
-            .then(result => { op.publishing = true; return publish(fence, result); }).catch(fail).finally(() => { if (control === op) control = undefined; });
+          // Retain the full waiting count even when every item is marked Skip.
+          const queued = claim.queue_count, ready = claim.queue_ready_count;
+          if (ready !== undefined && (!Number.isSafeInteger(ready) || ready < 0 || ready > queued)) throw Error('Invalid runnable count.');
+          orderedReply(fence, () => controls.command(job.text, { busy: !!turn, queued, ready, mediaVersion:media ? 1 : undefined,
+            queueSnapshot: job.text === '/queue' ? claim.queue_snapshot : undefined, cleared: claim.cleared_count, signal: live, interrupt }), releaseControl);
         } else {
           if (busy || active) throw Error('Overlapping prompt claim refused.');
           const state = pi.state();
           const prompt = job.kind === 'action' ? controls.followUp(job.text) : continuation ? 'continue' : job.text;
-          if (state !== 'idle' || !prompt) {
-            await publish(fence, failure(state === 'detached' ? 'No selected session. Use /sessions or /new.' : 'Session unavailable or follow-up expired.'));
+          if (state !== 'idle' || (!prompt && !job.attachments?.length)) {
+            orderedReply(fence, () => failure(state === 'detached' ? 'No selected session. Use /sessions or /new.' : 'Session unavailable or follow-up expired.'));
           } else {
             controls.beforeTurn();
             const turn = { cancel: new AbortController(), running: true, interrupted: false, origin: controls.currentId() };
             active = turn;
             turn.done = (async () => {
               let result;
-              const input = controls.turnText(prompt);
-              try { result = Buffer.byteLength(input) <= maxTextBytes ? await pi.run(input, AbortSignal.any([live, turn.cancel.signal])) : failure('Turn exceeds the input limit.'); }
+              const signal = AbortSignal.any([live, turn.cancel.signal]);
+              // A control, resolved button or legacy claim is not an artifact grant.
+              let nextFile = 0, completed = 0, checking = false, denied = false;
+              const current = () => !denied && media === true && generation === fence.generation && active === turn && turn.running &&
+                !signal.aborted && turn.origin === controls.currentId();
+              const mediaJob = media && job.kind === 'prompt' ? { attachments, current, read:(file_id,size,opSignal) => {
+                const expected = attachments?.[nextFile];
+                if (!current() || completed !== nextFile || !expected || expected.id !== file_id || expected.size !== size) throw Error('File outside current claim.');
+                nextFile++;
+                const request = AbortSignal.any([signal,opSignal]);
+                return transport.attachment({ ...fence,file_id },size,request).then(bytes => {
+                  if (request.aborted || !current() || !Buffer.isBuffer(bytes) || bytes.length !== size) throw Error('Incomplete file.');
+                  completed++; return bytes;
+                });
+              }, authorize:async opSignal => {
+                if (!current() || checking || completed !== (attachments?.length ?? 0)) throw Error('Incomplete media admission.');
+                checking = true;
+                try {
+                  const request = AbortSignal.any([signal,opSignal]); request.throwIfAborted();
+                  if (await transport.attachmentCheck(fence,request) !== true || request.aborted || !current()) throw Error();
+                  return true;
+                } catch { denied = true; throw Error('Media admission not confirmed.'); }
+                finally { checking = false; }
+              } } : undefined;
+              try {
+                // Only a claimed action can redeem a local template review. String
+                // prompts (including model-authored buttons) are never reinterpreted.
+                if (job.kind === 'action' && typeof prompt !== 'string') result = await pi.runTemplate(prompt, signal);
+                else {
+                  const input = controls.turnText(prompt);
+                  result = Buffer.byteLength(input) <= maxTextBytes ? await pi.run(input, signal,mediaJob) : failure('Turn exceeds the input limit.');
+                }
+              }
               catch { result = failure(respectSessionBusy ? 'Pi turn outcome not confirmed. Check Pi before sending again; nothing was retried.' : 'Local model unavailable; turn was not retried.'); }
               turn.running = false;
               turn.interrupted = turn.cancel.signal.aborted && result.interrupted === true;
-              if (active === turn && !live.aborted) await publish(fence, turn.origin === controls.currentId() ? controls.finalMenu(result, turn.origin) : failure('Session changed; answer withheld.'));
+              if (active === turn && !live.aborted) {
+                if (turn.origin !== controls.currentId()) await publish(fence,failure('Session changed; answer withheld.'));
+                else if (result.files && (!mediaJob || result.error || turn.cancel.signal.aborted)) await publish(fence,failure('File result withheld.'));
+                else { const {files,...reply} = result; await publish(fence,controls.finalMenu(reply,turn.origin),files); }
+              }
             })().catch(fail).finally(() => { if (active === turn) active = undefined; });
           }
         }

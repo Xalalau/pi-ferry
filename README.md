@@ -1,29 +1,32 @@
 # pi-ferry
 
-**pi-ferry is one implementation of [Ferry’s AI connector protocol](https://github.com/Xalalau/ferry/blob/main/docs/ai-connector-protocol.md).** Ferry’s **AI compatibility** setting and **AI token** also work with other compatible connectors. It connects Ferry’s shared **Agent** timeline to a **real Pi Web session**: the model you selected, its tools, its project instructions and the same persistent conversation you see in Pi. It runs beside the Telegram connector, not instead of it. If you prefer a separate, tool-free conversation, the [standalone worker](#standalone-worker) is still available.
+Use Ferry’s shared **Agent** timeline to work in the **same session you have open in Pi Web**. A prompt sent from Ferry uses that session’s conversation, selected model and provider, tools, extensions and project instructions. Pi still owns the files, permissions and tool approvals. **There is no second model to configure or expose.** Telegram can stay connected; no bot, bot token or Telegram patch is needed for Ferry.
 
-**The timeline is shared, not a private chat.** Other joined devices and integrations with `read` or `read_write` access can read prompts, replies and session names shown in the timeline. Ferry attachments are not automatically passed to Pi. **Publishing a real session is stronger than sending text to a chatbot:** a trusted Ferry operator can ask its tools to read or modify files, and its answers may reveal earlier context. Do not share a privileged session with people you would not trust to operate it. A token file kept from the chat is not a sandbox against same-user tools.
+**Share a session only with people you trust to operate it.** An authorized Ferry operator can ask Pi to read or change files using its existing tools. An answer can reveal earlier conversation or tool results. Joined devices and integrations with `read` or `read_write` access can read the shared prompts, replies and session names, even when they cannot operate the connector. A private token file is not a sandbox against tools running as the same user.
 
 ## Connect your running Pi Web
 
-1. From the prepared checkout on the Pi Web host, run `node integrations/pi-ferry/setup.mjs --agent-dir "$HOME/.pi/agent"` and review the proposed install. See [installation and rollback](docs/ferry-pi-install.md) for other profile paths and shared Docker volumes. It adds only `extensions/pi-ferry`; leave `extensions/telegram`, its credentials and its connection as they are. The extension does not start a receiver when it loads. This mode targets the reviewed Pi Web 0.18.0 / Pi SDK 1.6.0 build, not an arbitrary TUI process.
-2. On a joined Ferry browser: **Settings → Integrations → AI compatibility → Generate AI token**. [Save the token in a private file](#2-save-the-token-privately-on-the-connector-host) on the Pi Web host, outside the checkout. Do not paste the value in either chat. There is no model URL, model ID, bot token or second inference server to configure in this mode.
-3. Open the regular **Pi Web session** you want to share and run **`/ferry-connect`** there. Enter the **Ferry Server origin reachable from Pi Web**, confirm the destination and the session’s permissions, then give the **path** to the AI token file. **`/ferry-status`** in Pi checks the connection. If Pi Web and Ferry run in different containers, their loopbacks are different; use a trusted reachable Ferry address, preferably private HTTPS. Do not expose a model port.
-4. In Ferry, choose **Open Agent** and send `/start` or an ordinary prompt, for example `Use the read tool to summarize the public README in this workspace.` The answer comes from that same Pi session, not an in-memory clone. `/sessions` shows **only sessions explicitly shared** in this activation; to add another in the same workspace, open it locally and use **`/ferry-share`**. Confirming `/new` creates a regular Web session. To end access, run **`/ferry-disconnect`** in Pi. It leaves the conversations and Telegram intact.
+### 1. Install the Ferry extension in Pi Web’s profile
 
-Ferry’s `/disconnect` detaches the selected conversation but leaves the receiver available; Pi’s `/ferry-disconnect` stops the receiver. Restarting or reloading Pi does not reauthorize sharing. Tool approvals, credentials and interactive extension dialogs remain with Pi; they are not automatically approved by a Ferry button. In the live connector, `/model` selects available models from the current provider, and `/compact` directs you to run Pi’s native command **in Pi Web**: a remote compaction could rewrite a conversation another writer has just advanced. The standalone worker owns its sessions exclusively and supports confirmed remote compaction.
+On POSIX with Node ≥22.19.0, use the account and agent directory of the **Pi Web server**, not a separate TUI profile (set `PI_CODING_AGENT_DIR` if nondefault). Choose **one** install method. Check `pi list` and the profile’s extensions first; if Ferry is already installed, don’t add a second copy. Leave Telegram as it is.
 
-## Standalone worker
+**Local Pi package:** obtain the trusted, generated `pi-ferry-1.1.0` package directory or [build it from a prepared checkout](docs/ferry-pi-install.md). If transferring a `.tgz`, verify and extract it first. Keep the folder at a permanent path outside `extensions/`, then register **that directory**, not the archive or repository root:
 
-### 1. Generate an AI token in Ferry Web
+```sh
+PKG="$HOME/.local/share/pi-packages/pi-ferry-1.1.0"  # replace with the actual package directory
+pi install "$PKG"
+pi list
+```
 
-Use a joined browser on a Ferry Web and Server build with **AI compatibility**. From **Settings → Integrations**, turn on **AI compatibility** and choose **Generate AI token**. If you already use a local app lock, confirm with your existing local app password. This check belongs in Ferry Web; the connector does not need the password.
+Pi records the path; it does not copy the package. **Alternative, from a prepared checkout:** `node integrations/pi-ferry/setup.mjs --agent-dir "$HOME/.pi/agent"` installs an `extensions/pi-ferry` sibling after review (substitute the real agent directory). See [installation and rollback](docs/ferry-pi-install.md) for preparation, Docker profiles and removal.
 
-**Save the token when it appears: Ferry shows the secret only once.** It authorizes this connector for the managed Agent timeline, not access to all your Ferry history. **Manage API tokens** is for other integrations: it issues ordinary **API tokens** with **Read only** or **Read and write** access. Neither an API token nor a model API key can substitute for the **AI token**. **Connector offline** is expected until the worker is running.
+Neither method restarts Pi or activates Ferry. Open a fresh regular session with the extension loaded. See [live connector compatibility](docs/ferry-compatibility.md) for the reviewed Pi Web 0.18.0 / Pi SDK 1.6.0 builds and verification.
 
 ### 2. Save the token privately on the connector host
 
-Use a trusted POSIX account and a **local interactive Bash shell**. This example refuses to reuse an existing directory. Paste the token at the hidden prompt, not into the command line:
+In a joined Ferry browser, open **Settings → Integrations**, enable **AI compatibility** and choose **Generate AI token**. If you use a local app lock, confirm with your local app password **in Ferry**, not in Pi. The show-once **AI token** (`ai_bridge`) lets one connector claim work and return results for the managed Agent timeline. If it was already issued, use its saved file or [regenerate it on the issuing device](#recover-a-live-connection). It is not a device login, a general history reader or a model key. **Manage API tokens** issues ordinary **Read only** / **Read and write** tokens for other integrations; neither scope works here.
+
+On the host that will run the connector, use the connector’s POSIX account and a **local interactive Bash shell**. This recipe is the same for live Pi Web and the standalone worker. It refuses to reuse an existing directory. Paste the value at the hidden prompt, not into the command:
 
 ```bash
 (
@@ -35,55 +38,48 @@ Use a trusted POSIX account and a **local interactive Bash shell**. This example
 )
 ```
 
-Use an absolute path without symlinks: an owner-only directory (`0700`) and a regular, single-link file owned by that same account (`0600` or `0400`). Keep it outside the checkout. Don't put the value in chat, shell history, a URL, logs or an environment variable.
+Use a canonical absolute path **as seen by the connector** (inside the Pi Web container if applicable), outside the checkout and shared profile. The account must own the `0700` directory and regular, single-link `0600` or `0400` file. No symlinks; use trusted non-writable ancestors. Keep the value out of chat, command arguments, shell history, environment variables, URLs and logs.
 
-### 3. Start the connector, not a model server
+### 3. Activate from the session you intend to share
 
-Have an **already running local inference server** with the model loaded and its exact model ID handy. It must accept text-only streaming `POST /v1/chat/completions` (OpenAI-compatible SSE) without a provider key. Ferry and the model must be reachable from the connector at **different** literal `http://127.0.0.1:PORT` origins. No `localhost`, `/v1` suffix or trailing slash. Loopback inside another container points to that container, not the host. For a LAN browser plus a host-side connector, see [Ferry's loopback Compose override](https://github.com/Xalalau/ferry/blob/main/docs/docker-deployment.md); don't expose the model on the LAN.
+In that regular **Pi Web** session, run **`/ferry-connect`** without arguments. Enter the **Ferry Server origin reachable from Pi Web** (not the Pi Web URL or a model endpoint). Review the destination and permission warning, then supply the **path** to the token file. Neither installing the extension nor generating the token publishes a session.
 
-Use Node.js ≥22.19.0 and npm. For a new checkout, run these commands outside Pi's extension directories:
+**Docker example:** suppose Ferry publishes its server port as `192.168.1.20:42817->42817/tcp` on the host’s private interface. If the Pi Web container can reach that interface, enter **`http://192.168.1.20:42817`**. Substitute your actual private IP and published port; no path or trailing slash. `http://127.0.0.1:42817` in the Pi Web container reaches *that container*, not a sibling or its host. Prefer private HTTPS with a verified certificate: on plain LAN HTTP, anyone who can intercept the connection can see the token and messages. Do not publish a model port.
 
-```sh
-git clone https://github.com/xalalau/pi-ferry.git
-cd pi-ferry
-npm ci --ignore-scripts --no-audit --no-fund
-```
+### 4. Send a turn from Ferry
 
-If you already have a prepared `pi-ferry` checkout with its locked dependencies, use it as-is. The matching helpers under `dist/lib/` are committed; there is no connector build or global Pi installation step. In that directory, run the following in the foreground, replacing the example ports and `your-local-model` with your actual values:
+Choose **Open Agent** under **Settings → Integrations**. When **Connector online** appears, send `/start` for the panel or `/help` for controls. Type a prompt such as `Use the read tool to summarize the public README in this workspace.` and press **Send**. The final text appears in Ferry; the turn belongs to the selected Pi Web conversation. A heartbeat or `/status` alone does not test the model.
 
-```sh
-node ferry/connect.mjs \
-  --ferry-origin http://127.0.0.1:42817 \
-  --token-file "$HOME/.ferry-pi-private/bridge.token" \
-  --model-origin http://127.0.0.1:8081 \
-  --model-id your-local-model
-```
+With a media-capable Ferry Server/Web and the live extension, select files in **Agent**, add an optional caption and press **Send**. That explicit selection is submitted together; separate sends are separate prompts. Ordinary timelines and previously shared files are not forwarded. The selected Pi gets real file bytes and, when supported, image blocks. It can return generated files with `ferry_attach`, alongside final text and optional one-shot follow-up buttons. [File limits, temporary storage, tool permissions and receipt recovery](integrations/pi-ferry/PACKAGE.md#sending-and-returning-files). A follow-up is a prompt, not tool approval. A text-only connector cannot accept file prompts; remote tool approval and model-token streaming are not provided. `/model` offers available models from the selected Pi session’s current provider. For compaction, run Pi’s native `/compact` **in Pi Web** while idle, not from Ferry.
 
-For one model, that's all you need. If the same endpoint serves several models, repeat `--model-id` for each (up to 16; the first is the default). Add `--reasoning-model-id` for each listed model that supports reasoning levels. The [connector reference](ferry/README.md#launch-contract) has an example. `npm run ferry -- --help` prints usage offline; it invokes the same CLI, not the Telegram extension.
+## Choose, withdraw or stop
 
-The standalone connector starts a dedicated Pi SDK conversation. It does not start Ferry, load weights, discover models, run tools or attach to a personal session. For the normal Pi session, use the [Pi Web extension](#connect-your-running-pi-web) above. A third, advanced [restricted host integration](docs/ferry-web-host.md) exists only for source builds that supply a tool-free session factory; it is not needed by either normal setup. Use an inference server you trust not to log sensitive prompts or forward them elsewhere; a loopback address alone doesn't guarantee that.
+**Shared** means eligible to appear in Ferry’s `/sessions` picker for this activation. **Selected** means the one session that receives new Ferry turns. There can be several shared sessions, or none selected. They use the **same Agent timeline and token**; switching sessions does not create a private chat. Opening a different tab in Pi Web does not select it in Ferry.
 
-### 4. Check the connection and send your first turn
+| Where | Action | Effect |
+| --- | --- | --- |
+| Pi Web | `/ferry-status` | Check the local receiver and whether **this session** is selected, shared but not selected, or not shared, without reading the token. You can cross-check the selected entry (`→`) in Ferry’s `/sessions active` or `/sessions archived`. |
+| Pi Web | `/ferry-connect` / `/ferry-share` | Connect shares **and selects** this first session. To offer another regular session in the same workspace, open it and confirm `/ferry-share`; that does **not** switch Ferry to it. No personal session directory is published. |
+| Pi Web | `/ferry-share templates` | Optional, off by default. Approve specific loaded prompt templates for this session. Their **full contents** can be shared in the Agent timeline. In Ferry, `/start` → **Prompt templates** → choose → review → **Run**. [Limits and revocation](docs/ferry-pi-install.md#optional-share-prompt-templates-from-this-session). |
+| Ferry | `/sessions` / `/new` | Select from eligible, explicitly shared sessions. Confirm `/new` to create, share and select a regular persistent Pi Web conversation in this workspace. |
+| Ferry | `/queue`, `/abort`, `/stop` | `/queue` shows Ferry’s waiting turns only. `/abort` requests interruption of Ferry’s own active turn and keeps waiting turns; `/stop` also clears Ferry’s waiting turns. Neither cancels a Web or Telegram turn, rolls back tool effects, or stops the receiver. |
+| Ferry | `/disconnect` | When idle with an empty Ferry queue, detach the selected session. It remains shared and the receiver stays online. |
+| Pi Web | `/ferry-unshare` | In the **nonselected, idle session** to withdraw, unshare just that session. If it is selected, first wait for idle and an empty Ferry queue, send `/disconnect` **in Ferry** and wait for its receipt. Confirm only the “Withdraw only this session” dialog, not a whole-receiver disconnect. |
+| Pi Web | `/ferry-disconnect` | From the session that started the receiver or another shared session, stop the **whole Ferry receiver** and withdraw all sessions from this activation. Pi conversations and Telegram remain intact. Closing a browser is not a disconnect. |
 
-Choose **Open Agent** under **Settings → Integrations** to open the managed timeline. Wait for **Connector online**, then send **`/start`** to open the panel. Online means Ferry received a heartbeat, not that the model can answer. You can type a command directly or choose one from **Commands** and press **Send**. `/help` lists the [16 standalone commands](ferry/README.md#standalone-commands), including `/sessions` for this worker's conversations and `/compact` to request context compaction with confirmation. Unlisted slash text is not a Pi command.
+## Recover a live connection
 
-Send a short text such as `Suggest two names for a small ferry.` No `/ask` is needed. A final reply tests the model path; `/status` alone does not. If the reply offers buttons, choosing one submits a follow-up. In Default and ordinary named timelines, messages are just shared Ferry content.
+- **Want to share a withdrawn session again?** Its ID is retired for this activation so old picker choices cannot regain access. Once work has settled, stop the receiver with `/ferry-disconnect`, start a fresh activation with `/ferry-connect` and explicitly share the sessions you want. `/ferry-share` alone cannot restore the withdrawn session in the old activation.
+- **Offline?** Use `/ferry-status` locally in Pi Web; **Connector online** in Ferry reports a heartbeat, not which session is selected. Check the compatibility or registration stage, the Ferry origin from the Pi Web container, file path/permissions and current AI grant. Use one receiver per binding.
+- **Lost or exposed token?** Stop the receiver. On the **issuing device**, go to **Settings → Integrations → Manage AI token** and regenerate it (or revoke it if finished). Ferry cannot show the old value again. Regeneration invalidates it for new requests; save the show-once replacement using a **new** private directory/file, then `/ferry-connect` with that path. Turning off AI compatibility is not erasing history.
+- **Uncertain send or lost reply?** Use **Check receipt** on the submitting device and inspect both the Ferry timeline and the Pi session before sending again. A tool may already have run or a reply may already be published. Resolve the cause and let the previous receiver go offline. A restart/reload does **not** republish sessions or replay Ferry history: reconnect and share deliberately.
 
-## Stop, recover and diagnose
+## Standalone worker
 
-- **Stop a turn:** `/abort` interrupts the connector's active turn and keeps waiting turns. `/stop` also clears waiting turns. Neither shuts down the connector.
-- **Stop the connector:** press **Ctrl-C** in its terminal (or send `SIGTERM`); closing the browser won't stop it. The online indicator expires. Turning off **AI compatibility** does not erase shared history.
-- **Lost or exposed token:** in **Settings → Integrations** on the issuing device, use **Manage AI token** to regenerate the AI token and save its replacement in a new private file, or revoke it if no longer needed. Regeneration invalidates the old value. Start the connector with `--token-file` pointing to the replacement.
-- **Missing Generate AI token:** check that you're joined to the intended Ferry server and its Web build offers **AI compatibility** under **Settings → Integrations**. Complete any local app lock prompt there.
-- **Offline or startup refusal:** check the worker's redacted failure stage, loopback addresses from its network namespace, token file permissions, current grant and checkout dependencies. Run only one connector for the binding. If `/status` works but a prompt fails, check the inference server's model ID and streaming interface.
-- **Uncertain send or lost reply:** use **Check receipt** on the submitting device and inspect the timeline before sending again. The reply may already have been published. Resolve grant or connection problems, wait for the previous connector to go offline, then restart deliberately. The invocation above starts with fresh in-memory Pi context; it doesn't replay Ferry history.
+Want a separate, tool-free conversation instead? Follow the **[standalone quickstart and diagnostics](ferry/README.md#standalone-quickstart)**. Only that worker needs its own loopback inference endpoint. The [restricted Web source integration](docs/ferry-web-host.md) is for integrators providing a special tool-free session factory, not for connecting an existing Pi Web session.
 
-## Source, dependencies and license
+## Source and license
 
-The [connector reference](ferry/README.md) covers runtime limits, credential checks and code reuse. Run `npm run test:ferry` for the isolated connector tests; no live service or real model is required. The worker uses the locked Pi SDK and OpenAI-completions adapter, plus command, button and reply helpers from the fork's own build. It reuses the existing bridge implementation rather than requiring a new bot or a reinstall of the installed patch.
+pi-ferry implements [Ferry’s open AI connector protocol](https://github.com/Xalalau/ferry/blob/main/docs/ai-connector-protocol.md); Ferry’s AI compatibility setting and AI token also work with other compatible connectors. See the [documentation index](docs/README.md) and the [connector reference](ferry/README.md) for runtime limits, tests and source reuse.
 
-Use this checkout or a prepared local tree, not an npm registry install. The private package includes `ferry/*.mjs`, `ferry/README.md` and `ferry/NOTICE` for offline distribution; inclusion does not auto-load the connector. The default Pi extension remains `dist/pi-telegram/index.js` for compatibility.
-
-Telegram is a **separate compatibility path**, not part of Ferry setup. This is a source fork of [llblab/pi-telegram](https://github.com/llblab/pi-telegram) v0.60.1 (`32bdf81`); `@llblab/pi-telegram` on npm is upstream, not this connector. For the retained extension and the source port of the installed host patch, see the [Telegram companion guide](docs/telegram-companion.md) and [managed host port inventory](docs/service-host.md#provenance-and-port-inventory). See the [documentation index](docs/README.md) for the full map.
-
-[MIT license](LICENSE), Copyright (c) 2026 llblab. Preserve the [connector notice](ferry/NOTICE); dependencies retain their own licenses.
+This is a fork of [llblab/pi-telegram](https://github.com/llblab/pi-telegram) v0.60.1 (`32bdf81`). The upstream `@llblab/pi-telegram` registry package is **not** the Ferry connector. The checkout root retains Telegram’s default entrypoint. See the [Telegram companion guide](docs/telegram-companion.md) and [host port inventory](docs/service-host.md#provenance-and-port-inventory). [MIT license](LICENSE), Copyright (c) 2026 llblab. Preserve the [connector notice](ferry/NOTICE); dependencies retain their own licenses.

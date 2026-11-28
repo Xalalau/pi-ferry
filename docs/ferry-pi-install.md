@@ -1,5 +1,47 @@
 # Install Ferry beside Telegram in one Pi profile
 
+## Standalone package (stock `pi install`)
+
+**Choose one install method:** use the local package below **or** the offline sibling installer further down, not both. They register the same Ferry commands. Neither requires replacing Telegram. Do not install the repository root or `integrations/pi-ferry/`: only the generated directory is the complete `pi-ferry` package.
+
+**Make the artifact.** Use the same trusted, prepared POSIX checkout as for the sibling installer, with Node ≥22.19.0. Choose an existing canonical output directory you own, not writable by others, outside the checkout, profile and extension trees. One offline command builds the relocatable, versioned folder; it refuses to overwrite an existing target. It doesn't call Pi or npm, inspect a profile, or run install scripts.
+
+```sh
+OUT="$HOME/.local/share/pi-packages"   # an absolute, permanent location on this host
+mkdir -p -m 700 -- "$OUT"
+node integrations/pi-ferry/package.mjs --output-dir "$OUT"
+PKG="$OUT/pi-ferry-1.1.0"
+```
+
+The folder has its own `package.json` (`pi-ferry@1.1.0`, `pi.extensions: ["./index.ts"]`), [operator README](../integrations/pi-ferry/PACKAGE.md), and the same allowlisted live runtime and notices as the sibling snapshot. Only the reviewed TypeBox ESM subtree ships under `runtime/node_modules/`; no checkout, SDK, model, credentials or Telegram installation is required to distribute it. The repository's `@llblab/pi-telegram` manifest, default entry and public exports are separate. This is a Pi **extension** package, not the isolated model worker. No npm registry release.
+
+**Optional archive for transfer.** Run `npm pack` only in the **generated directory**, not at the repo root. Use a fresh archive destination, and retain/communicate the SHA-256 through a trusted channel. For example:
+
+```sh
+(cd "$PKG" && npm pack --offline --ignore-scripts --no-update-notifier --pack-destination "$OUT")
+sha256sum "$OUT/pi-ferry-1.1.0.tgz"
+```
+
+On the receiving host verify that checksum and extract the trusted archive into a **new** directory. Pi's documented local source is a path, **not** an archive installer: tested with stock Pi 1.6.0, `pi install /abs/file.tgz` records the file but loading fails with `Unknown file extension ".tgz"`. A `pi list` entry alone is not proof of loading.
+
+```sh
+PKG="$HOME/.local/share/pi-packages/pi-ferry-1.1.0"
+( set -eu; umask 077; mkdir -p -- "$(dirname "$PKG")"; mkdir -- "$PKG"; tar -xzf /absolute/path/to/pi-ferry-1.1.0.tgz -C "$PKG" --strip-components=1 )
+```
+
+**Register deliberately.** As the Pi Web account, select the intended profile (set `PI_CODING_AGENT_DIR` to its canonical absolute agent directory if nondefault). Before installing, review `pi list`, personal/project `extensions/`, configured extension paths and launch flags for an existing Ferry copy. Stop on ambiguity. For an existing sibling, disconnect and follow its pinned `check`/`remove` procedure below before switching; don't unregister Telegram. Run these commands only when ready:
+
+```sh
+pi install "$PKG"
+pi list
+```
+
+Pi records the local path in settings; **it does not copy the package**. Keep the folder at that exact location under trusted ownership. You may now remove the source checkout. In a fresh regular Web session `/ferry-status` should report that Ferry is disconnected. Loading does not grant sharing or check Web/transport compatibility. See the packaged `README.md` for `/ferry-connect` and token-file instructions.
+
+**Unregister/upgrade.** If connected, deliberately `/ferry-disconnect` first and coordinate shutdown of processes using this version. Run `pi remove "$PKG"` with the same scope, then `pi list`; the directory is left in place. Register a new versioned path only after removing the old one. Neither updating settings nor deleting a folder is a live disconnect, restart or reload. `install.mjs check/remove` and its receipt apply to the sibling, **not** to this package. Test the offline pack/extract/install/load/remove round trip with `node --test ferry/test/pi-package.test.mjs`.
+
+## Alternative: offline sibling file install
+
 This is an **offline file install**, not `/ferry-connect`. It creates `<agent-dir>/extensions/pi-ferry/` from a prepared, trusted `pi-ferry` checkout. It does not need a token, contact a server, run npm, edit settings, install a Pi package, reload Pi, or open a session. Do **not** install the repository root as a Pi package for this purpose: its default entrypoint is Telegram. There is no need to disconnect Telegram, copy its configuration, or reapply its patch.
 
 ## Guided install (recommended)
@@ -58,7 +100,13 @@ node "$INSTALLER" check   --agent-dir "$AGENT_DIR" --expect "$PIN" "${GROUP[@]}"
 
 The native `/start` panel and V2 command catalogue use the actual selected Pi session. In `/sessions`, only explicitly published, currently eligible wrappers in this activation and workspace are candidates. A Pi restart does not republish them. A confirmed `/new` gets its own persistent Web conversation. `/queue` is Ferry's queue, not every writer's queue; `/abort` and `/stop` do not cancel another Web or Telegram turn. If ownership changes or an interruption cannot be proven, the answer is withheld; review the receipt and the Pi session before sending again. Tools that have already run are not rolled back.
 
-Only the marked Ferry turn is told to reply through Ferry; ordinary Pi and Telegram turns do not get that routing instruction. A final `<!-- ferry_button [[{Details|Give more detail}]] -->` can offer a one-shot follow-up. Existing `telegram_button` footers remain compatible without using Telegram. Text and final replies are supported; this transport does not implement Telegram’s media, voice, live previews or external tool dialogs. Send `/compact` in **Pi Web** while idle, not from Ferry: the stock SDK does not offer an atomic remote compaction against other writers. Do not publish a session shared with another audience if those participants should not see its activity.
+Only the marked Ferry turn is told to reply through Ferry; ordinary Pi and Telegram turns do not get that routing instruction. A final `<!-- ferry_button [[{Details|Give more detail}]] -->` can offer a one-shot follow-up. Existing `telegram_button` footers remain compatible without using Telegram. When both ends negotiate media v1, files selected together and their caption reach Pi as one explicit prompt; Pi can return files it stages with `ferry_attach`. Older servers and the tool-free standalone mode remain text-only. See [media, limits and privacy](../integrations/pi-ferry/PACKAGE.md#sending-and-returning-files). A receipt is a public work state, not a streamed model draft or an external tool approval. Send `/compact` in **Pi Web** while idle, not from Ferry: the stock SDK does not offer an atomic remote compaction against other writers. Do not publish a session shared with another audience if those participants should not see its activity.
+
+### Optional: share prompt templates from this session
+
+Templates are off by default, including after `/new`. In the **already shared Pi Web session**, run `/ferry-share templates`. Enter exact names separated by single spaces. Review the loaded bodies locally before confirming: **people with read access to the shared Agent timeline can see those names and the full text of any template opened for review**, even if nobody runs it. Approve only public material. A blank submission disables sharing; Cancel keeps the previous list. Disabling does not erase earlier messages.
+
+In Ferry, with that session selected, idle and its Ferry queue empty, open `/start` → **Prompt templates**. Pick a name to review the exact text, then press **Run** once to submit it as a literal prompt with the session’s existing permissions. Typing a template name does not invoke it. Only loaded no-argument templates are eligible: Ferry has no separate argument-entry field, and it never takes the next timeline message as arguments. Use Pi Web locally when a template needs arguments. If templates reload or the list changes, renew local consent. If a button expires or the session changes, open a fresh menu.
 
 ## 3. Reverse or upgrade deliberately
 

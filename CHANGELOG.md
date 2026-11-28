@@ -4,7 +4,8 @@
 
 ## Unreleased
 
-- `Ferry`: A separate Pi Web extension lets the operator publish a real session to Ferry with `/ferry-connect`. It uses that session’s model, tools and context; `/ferry-share` adds another eligible session, and `/ferry-disconnect` ends sharing. No Telegram pairing, startup or credential changes are required. The isolated worker remains available.
+- `Ferry`: Install `pi-ferry` separately to share a real Pi Web session with its model, tools and context. `/ferry-status` distinguishes published from selected sessions; `/ferry-unshare` withdraws one session and `/ferry-disconnect` stops the receiver. The live help explains which controls stay in Pi. Telegram’s package, pairing and credentials do not change; the isolated worker remains available.
+- `Ferry media and controls`: On negotiated live connections, send ordered files with an optional caption, give supported Pi models real image blocks, and download files returned by the selected session. Leases fence media and receipts; uploads and batch IDs alone never start work. Queue, model and settings menus preserve writer ownership. Locally approved prompt templates appear under `/start`; nothing is automatically imported from Telegram.
 - `Fork hosting`: Optional managed layout separates durable custody from attachment scratch and requires explicit connection. A host-owned Web receiver can bind the existing native bridge to one real session, navigate after exact update settlement, and keep accepted queued prompts on their source. Default package behavior is unchanged; server startup integration is separate.
 
 ## 0.60.1: Named Profile Continuity Hotfix

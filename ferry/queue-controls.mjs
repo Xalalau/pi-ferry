@@ -9,7 +9,7 @@ const id = value => typeof value === 'string' && /^[0-9a-f]{32}$/.test(value) &&
 const int = (value, lo, hi) => Number.isSafeInteger(value) && lo <= value && value <= hi;
 const noop = () => {};
 const refresh = { text: '🔄 Refresh', command: '/queue' };
-const aggregateHelp = 'Type /queue clear to cancel all waiting turns, or /next to advance to the next ready turn.';
+const aggregateHelp = 'Type /queue clear to cancel all waiting Ferry turns without interrupting Pi.';
 function current(view, count) {
   if (!view || view.total !== count || !int(count, 0, 16) || !Array.isArray(view.items) ||
       !int(view.page, 1, Math.max(1, Math.ceil(count / pageSize)))) return false;
@@ -30,17 +30,19 @@ function current(view, count) {
 const itemCommand = (verb, item) => `/queue ${verb} ${item.source} ${item.version}`;
 const pageCommand = n => `/queue page ${n}`;
 
-export async function queueView(createMenu, snapshot, count) {
-  if (!int(count, 0, 16)) return failure('Invalid waiting count. Open /queue again.');
+export async function queueView(createMenu, snapshot, count, ready) {
+  if (!int(count, 0, 16) || (ready !== undefined && !int(ready, 0, count))) return failure('Invalid waiting count. Open /queue again.');
   if (snapshot === undefined) {
     // Paired older v2 servers have counts, not item authority. Don't fabricate
     // identities or pretend that a missing snapshot was an empty item list.
-    if (count !== 0) return { text: `Waiting turns: item review unavailable on this Ferry server.\n${aggregateHelp}`, inline_keyboard: [[refresh]] };
+    if (count !== 0) return { text: `Waiting turns: ${count}. Individual item review unavailable on this Ferry server.\n${aggregateHelp}`, inline_keyboard: [[refresh]] };
     snapshot = { page: 1, total: 0, items: [] };
   }
   if (snapshot?.stale === true) return failure('This queue choice is no longer current. Open /queue again.');
   if (!current(snapshot, count)) return failure('Waiting item snapshot unavailable. Open /queue again.');
   const { items, page, selected } = snapshot;
+  const pageReady = items.filter(item => !item.skipped).length;
+  if (ready !== undefined && (ready < pageReady || ready > count - items.length + pageReady)) return failure('Inconsistent queue snapshot. Open /queue again.');
   // The native store port is a read projection only. A model action's label
   // is its shared echo, never the private follow-up or its question value.
   const rows = items.map((item, i) => ({ kind: 'prompt', chatId: 1, replyToMessageId: i + 1,
@@ -80,7 +82,12 @@ export async function queueView(createMenu, snapshot, count) {
       if (items[0].skipped) view.text += '\nSkipped: Keep is available until Ferry reaches this turn. Otherwise it is cancelled without running.';
       view.text += '\nSteer is unavailable. These controls affect only waiting Ferry turns.';
     } else {
+      // A page is not a global ready count. Derive it only from a complete
+      // list if this server did not report the independent ready count.
+      const runnable = ready ?? (items.length === count ? pageReady : undefined);
       view.text += `\nWaiting turns: ${count}.`;
+      if (runnable !== undefined && count) view.text += ` Runnable: ${runnable}.`;
+      if (runnable === 0 && count) view.text += ' All waiting turns are marked Skip; use Keep on an item to make it runnable.';
       if (count > pageSize) {
         view.text += ` Page ${page} of ${Math.ceil(count / pageSize)}.`;
         const pager = [];

@@ -4,9 +4,18 @@ To connect **the Pi session already running in Pi Web**, with its actual tools a
 
 [`connect.mjs`](./connect.mjs) runs in the foreground for one managed Ferry timeline. It does not auto-load in Pi, start a model server or attach to an open terminal. The Telegram extension is separate.
 
-In a joined Ferry Web browser, open **Settings → Integrations → AI compatibility**, turn it on and choose **Generate AI token**. Confirm with your existing local app password if a local lock is configured. Save the show-once **AI token** in an owner-only file as in the [standalone guide](../README.md#standalone-worker); pass its path to `--token-file`.
+## Standalone quickstart
 
-**Manage API tokens** issues ordinary **API tokens** (**Read only** or **Read and write**). These do not work in pi-ferry.
+1. **Authorize one connector.** In a joined Ferry browser, open **Settings → Integrations**, turn on **AI compatibility** and choose **Generate AI token**. Confirm in Ferry with your existing local app password if a lock is configured. The show-once **AI token** (`ai_bridge`) is for the managed Agent timeline, not your general Ferry history. [Save it privately on the connector host (hidden Bash prompt)](../README.md#2-save-the-token-privately-on-the-connector-host); pass only the file path to `--token-file`. **Manage API tokens** issues ordinary **Read only** or **Read and write** tokens. Neither those tokens nor a model API key can substitute. **Connector offline** is expected until the worker is running.
+2. **Provide the model.** Start a trusted local inference server, load the model and note its exact model ID. The server must accept text-only streaming `POST /v1/chat/completions` (OpenAI-compatible SSE) without a provider key. The worker starts a dedicated Pi SDK session, not Ferry or a model server; it does not discover or download weights. Loopback does not guarantee the backend won’t log or forward prompts.
+3. **Check reachability.** Ferry and the model must listen on **different** literal `http://127.0.0.1:PORT` origins as seen by the worker. No `localhost`, `/v1` suffix or trailing slash. A container’s loopback is not the host’s. For a LAN browser plus a host-side worker, see [Ferry’s loopback Compose override](https://github.com/Xalalau/ferry/blob/main/docs/docker-deployment.md); don’t expose the model on the LAN.
+4. **Prepare the checkout.** Use Node ≥22.19.0 and npm on POSIX. For a new checkout, run the following outside Pi’s extension directories. Skip this step if you already have the matching checkout and locked dependencies; no global Pi install or connector build is needed.
+
+```sh
+git clone https://github.com/xalalau/pi-ferry.git
+cd pi-ferry
+npm ci --ignore-scripts --no-audit --no-fund
+```
 
 ## Launch contract
 
@@ -19,6 +28,8 @@ node ferry/connect.mjs \
   --model-origin http://127.0.0.1:8081 \
   --model-id your-local-model
 ```
+
+**Send your first turn.** Choose **Open Agent** in Ferry’s Integrations settings. Wait for **Connector online**, then send `/start` for the panel or `/help` for the [16 standalone commands](#standalone-commands). Type a command directly or choose one from **Commands** and press **Send**. Unlisted slash text is not a Pi command. A heartbeat or `/status` does not exercise the model: send `Suggest two names for a small ferry.` (no `/ask` needed) and look for the final text. A reply button submits a follow-up. Messages in Default and ordinary named timelines remain shared content, not prompts. To stop or recover an uncertain delivery, see [Stop and diagnose](#stop-and-diagnose).
 
 | Required input | What the worker checks |
 | --- | --- |
@@ -77,10 +88,11 @@ Create, switch, detach and compact when the session is idle and the queue is emp
 
 ## Stop and diagnose
 
-**Ctrl-C** or `SIGTERM` stops polling, cancels this worker's request and releases its in-memory conversation. Ferry's heartbeat expires; closing the browser is not a stop command. Turning off **AI compatibility** or revoking the worker's AI token prevents it from taking further work, but doesn't erase messages. If you lose the token, stop the worker, open **Settings → Integrations → Manage AI token** on the issuing device, regenerate the AI token and save the new show-once value in a new private file. Pass that file to the worker. Revoke the AI token instead when you're done. Don't overwrite an unknown file or print the secret to diagnose permissions.
+**Ctrl-C** or `SIGTERM` stops polling, cancels this worker's request and releases its in-memory conversation. Ferry's heartbeat expires; closing the browser is not a stop command. Turning off **AI compatibility** or revoking the worker's AI token prevents it from taking further work, but doesn't erase messages. If the token is lost or exposed, stop the worker and open **Settings → Integrations → Manage AI token** on the **issuing device**. Regenerate it (the old token stops authorizing new requests); [save the replacement](../README.md#2-save-the-token-privately-on-the-connector-host) in a new private directory/file. Restart the worker with `--token-file` pointing to that file. Revoke the AI token instead when you're done. Don't overwrite an unknown file or print the secret to diagnose permissions.
 
 | Symptom or redacted failure stage | What to check |
 | --- | --- |
+| Missing **Generate AI token** | Check that the browser is joined to the intended Ferry Server, its build supports **AI compatibility**, and the setting is on. Complete any local lock prompt in Ferry. An existing AI token is managed on the issuing device. |
 | `configuration` | Check for all four inputs, distinct literal loopback origins, a valid model ID and a secure canonical path. Check file ownership and mode without displaying its contents. |
 | `isolated SDK startup` | Use matching source, `dist/lib/`, lockfile dependencies and supported Node in a POSIX environment with writable private scratch under `/tmp`. Don't point the worker at your personal agent directory. |
 | `poll/publication` or **Connector offline** | Check that Ferry listens on the specified loopback port, AI compatibility is on, the AI token is current for the managed timeline and there isn't another worker. A changed generation, duplicate claim, ambiguous response or missing receipt stops this activation; it does not retry. Ferry requests have a five-second deadline. |
@@ -96,7 +108,7 @@ Tests and fixtures are for the source checkout, not the offline distribution. Fr
 env -i PATH="$PATH" HOME=/nonexistent PI_OFFLINE=1 node --test --test-concurrency=1 ferry/test/connector.test.mjs
 ```
 
-The [control tests](./test/controls.test.mjs) exercise native menus, scoped session switching and confirmed compaction. The [CLI test](./test/connector.test.mjs) spawns the real CLI and Pi `AgentSession` against disposable loopback HTTP fixtures with a synthetic token. It covers no-model controls, same-session follow-ups, literal button prompts, reasoning exclusion, interruption, failure and lost acknowledgements. It does not establish browser rendering, real grant lifecycle or model availability. For a **disposable** integration test only, `env -i PATH="$PATH" node ferry/test/model-fixture.mjs` starts the [SSE fixture](./test/model-fixture.mjs) and prints its ephemeral origin. Use model ID `fixture` with that origin; stop it when done. There is no fake-model switch on the production worker.
+The [control tests](./test/controls.test.mjs) exercise mode-specific help, native menus, scoped session switching and confirmed standalone compaction. The [CLI test](./test/connector.test.mjs) spawns the real CLI and Pi `AgentSession` against disposable loopback HTTP fixtures with a synthetic token. It covers no-model controls, same-session follow-ups, literal button prompts, reasoning exclusion, interruption, failure and lost acknowledgements. It does not establish browser rendering, real grant lifecycle or model availability. For a **disposable** integration test only, `env -i PATH="$PATH" node ferry/test/model-fixture.mjs` starts the [SSE fixture](./test/model-fixture.mjs) and prints its ephemeral origin. Use model ID `fixture` with that origin; stop it when done. There is no fake-model switch on the production worker.
 
 ## Source reuse and notices
 

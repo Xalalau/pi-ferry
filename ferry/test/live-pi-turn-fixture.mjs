@@ -4,7 +4,9 @@ import assert from 'node:assert/strict';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { runLivePiTurn } from '../live-pi-turn.mjs';
+import { runLivePiTurn, liveOutputGrant } from '../live-pi-turn.mjs';
+import { registerMediaTool } from '../media-tool.mjs';
+import { stageMedia } from '../media-stage.mjs';
 
 const root = process.env.HOME, cwd = process.cwd();
 assert.match(root, /^\/tmp\/ferry-live-turn-[A-Za-z0-9]+$/);
@@ -24,9 +26,15 @@ const resourceLoader = { getExtensions: () => extensions, getSkills: () => ({ sk
   getPrompts: () => ({ prompts: [], diagnostics: [] }), getThemes: () => ({ themes: [], diagnostics: [] }),
   getAgentsFiles: () => ({ agentsFiles: [] }), getSystemPrompt: () => 'Fixture.', getSystemPromptSource: () => undefined,
   getAppendSystemPrompt: () => [], getAppendSystemPromptSources: () => [], extendResources() {}, async reload() {} };
+let offered, attach;
+registerMediaTool({registerTool:t => { attach = t; }},() => offered);
 const { session: inner } = await sdk.createAgentSession({ cwd, agentDir: process.env.PI_CODING_AGENT_DIR, model,
   modelRuntime: { streamSimple: faux.streamSimple, getModel: () => model }, resourceLoader,
-  sessionManager: sdk.SessionManager.inMemory(cwd), settingsManager, tools: ['read'] });
+  sessionManager: sdk.SessionManager.inMemory(cwd), settingsManager, customTools:[attach], tools: ['read','ferry_attach'] });
+// This narrow SDK fixture has no Web extension runner. Capture the starting
+// grant exactly as the real before_agent_start handler does on this dispatch.
+const send = inner.sendCustomMessage.bind(inner);
+inner.sendCustomMessage = (m,opts) => { offered = liveOutputGrant(inner,m); return send(m,opts); };
 const wrapper = { inner, sessionId: inner.sessionId, isChatOnly: () => false, hasSuppressedCompletionNotifications: () => false,
   isAlive: () => true, isRunning: () => !inner.isIdle, getDebugSnapshot: () => ({ run: { promptRunning: false, pendingPrompts: 0,
     mutatingCommands: 0, queuedMessages: inner.pendingMessageCount, runningTools: inner.agent.state.pendingToolCalls.size,
@@ -89,4 +97,23 @@ try {
   assert.deepEqual(await run('no tools selected'), { text: 'Without tools.' });
   assert.deepEqual(inner.getActiveToolNames(), []);
   assert.equal(faux.state.callCount, 8);
+
+  inner.setActiveToolsByName(['ferry_attach']);
+  const image = Buffer.from('89504e470d0a1a0a01020304','hex'), caption = 'SDK image fixture';
+  const stage = await stageMedia({attachments:[{id:'e'.repeat(32),name:'image.png',media_type:'image/png',size:image.length}], read:async () => image}, caption,true,true,() => {});
+  try {
+    const path = join(stage.outputDir,'answer.txt'); writeFileSync(path,'at invocation');
+    faux.setResponses([ctx => {
+      const [manifest, picture] = ctx.messages.at(-1).content;
+      assert.match(manifest.text,/SDK image fixture\n\n\[attachments\]/); assert.deepEqual(picture,{type:'image',data:image.toString('base64'),mimeType:'image/png'});
+      assert.ok(ai.getCurrentTools(ctx.messages).some(t => t.name === 'ferry_attach'));
+      return msg([ai.fauxToolCall('ferry_attach',{paths:[path]})],{stopReason:'toolUse'});
+    },ctx => {
+      const tool = ctx.messages.at(-1); assert.equal(tool.role,'toolResult'); assert.equal(tool.isError,false,ai.contentText(tool.content));
+      writeFileSync(path,'later bytes'); return msg('');
+    }]);
+    const result = await runLivePiTurn(wrapper,caption,new AbortController().signal,() => true,stage);
+    assert.equal(result.text,''); assert.equal(result.files.length,1); assert.equal(await result.files[0].blob.text(),'at invocation');
+    await assert.rejects(attach.execute('late',{paths:[path]},undefined,undefined,{sessionManager:inner.sessionManager}),/refused/);
+  } finally { await stage.close(); }
 } finally { inner.dispose(); }

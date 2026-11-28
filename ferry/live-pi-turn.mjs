@@ -2,6 +2,7 @@
 // provider hooks, transcript replay, command dispatch, or transport here.
 import { randomUUID } from 'node:crypto';
 import { credentialLike } from './local.mjs';
+import { finalVoiceReply } from './voice.mjs';
 import { failure, finalReply, maxTextBytes } from './views.mjs';
 
 const withheld = () => failure('No confirmed shared Pi answer.');
@@ -21,13 +22,20 @@ function visible(block) {
 // custom message written by a peer, or for a subsequent Telegram/local prompt.
 const starting = new WeakMap();
 export const isLivePiInput = (inner, message) => message?.customType === 'ferry.input' &&
-  typeof message.details?.nonce === 'string' && starting.get(inner) === message.details.nonce;
+  typeof message.details?.nonce === 'string' && starting.get(inner)?.matches(message) === true;
+export const liveOutputGrant = (inner, message) => isLivePiInput(inner,message) ? starting.get(inner).output : undefined;
 
-export async function runLivePiTurn(wrapper, text, signal, isCurrent) {
+export function liveVoiceEnabled(inner, message) {
+  const voice = isLivePiInput(inner,message) && starting.get(inner).voice;
+  if (!voice?.canRequest) return false;
+  try { voice.assertCurrent(); return true; } catch { return false; }
+}
+
+export async function runLivePiTurn(wrapper, text, signal, isCurrent, media, voice) {
   let unsubscribe, onStop, timer, disarm;
   try {
     if (signal.aborted) return unconfirmed();
-    requireProof(typeof text === 'string' && text.trim() && text.isWellFormed() &&
+    requireProof(typeof text === 'string' && (text.trim() || Array.isArray(media?.content)) && text.isWellFormed() &&
       Buffer.byteLength(text) <= maxTextBytes && !credentialLike(text) && isCurrent() === true);
     const { inner, sessionId } = wrapper, { agent, sessionManager, model, thinkingLevel } = inner;
     const current = () => isCurrent() === true && wrapper.isAlive() === true && wrapper.inner === inner &&
@@ -48,8 +56,9 @@ export async function runLivePiTurn(wrapper, text, signal, isCurrent) {
     }
     requireProof(uncontested(true));
     const base = sessionManager.getLeafId(), nonce = randomUUID();
-    const input = { customType: 'ferry.input', details: { nonce }, content: text, display: true };
-    const matches = m => m.customType === input.customType && m.details?.nonce === nonce && m.content === text && m.display === true;
+    const content = media?.content ?? text;
+    const input = { customType: 'ferry.input', details: { nonce }, content, display: true };
+    const matches = m => m.customType === input.customType && m.details?.nonce === nonce && m.content === content && m.display === true;
     const seen = [], metadata = new Set(), calls = new Map(), executing = new Set();
     let runSignal, source, open, assistant, turnOpen = false, ended = false, settled = false, issuedAbort = false;
     let invalid = false, wake;
@@ -182,15 +191,44 @@ export async function runLivePiTurn(wrapper, text, signal, isCurrent) {
     requireProof(!invalid && !signal.aborted && uncontested(true) && sessionManager.getLeafId() === base);
     // Idle test and call are synchronous; _startRun takes the busy flag before
     // its first await. Keep a rejection handler even if stop/contamination wins.
-    requireProof(!starting.has(inner)); starting.set(inner, nonce);
-    disarm = () => { if (starting.get(inner) === nonce) starting.delete(inner); };
+    const armed = { matches, voice }, spent = new Set();
+    if (media?.outputDir) {
+      const available = () => starting.get(inner) === armed && !invalid && !ended && !signal.aborted && uncontested();
+      armed.output = { dir: media.outputDir, available,
+        async record(id, paths, toolSignal, ctx) {
+          // A selected wrapper, nonce, active agent.signal or tool name alone is
+          // NOT a publication grant. Bind this exact top-level call to the observed
+          // Ferry message and still-current branch before *any* filesystem work.
+          const authorized = () => requireProof(available() && source && !open && turnOpen && executing.has(id) &&
+            calls.get(id) === 'ferry_attach' && ctx.sessionManager === sessionManager && ctx.signal === runSignal &&
+            runSignal === agent.signal && !runSignal.aborted && !toolSignal?.aborted && exactBranch());
+          authorized(); requireProof(!spent.has(id)); spent.add(id);
+          const original = assistant?.content.find(b => b.type === 'toolCall' && b.id === id && b.name === 'ferry_attach')?.arguments?.paths;
+          requireProof(Array.isArray(paths) && Array.isArray(original) && paths.length === original.length && paths.every((p,i) => p === original[i]));
+          await media.record([...paths],authorized);
+        } };
+    }
+    requireProof(!starting.has(inner)); starting.set(inner, armed);
+    disarm = () => { if (starting.get(inner) === armed) starting.delete(inner); };
     const dispatch = inner.sendCustomMessage(input, { triggerTurn: true }).then(() => true, () => false);
     const done = await Promise.race([dispatch, abandon]);
     if (!done || invalid || !settled || !uncontested(true) || !exactBranch()) return signal.aborted ? unconfirmed() : withheld();
     if (signal.aborted) return issuedAbort && runSignal.aborted && assistant.stopReason === 'aborted'
       ? { ...failure('Shared Pi turn interrupted.'), interrupted: true } : unconfirmed();
     if (runSignal.aborted || assistant.stopReason !== 'stop') return withheld();
-    return finalReply({ role: 'assistant', stopReason: 'stop', content: assistant.content.filter(visible) });
+    const blocks = assistant.content.filter(visible), files = media?.files();
+    if (files?.length && blocks.every(b => typeof b.text === 'string' && !b.text.trim())) return { text:'', files };
+    const result = finalReply({ role: 'assistant', stopReason: 'stop', content: blocks });
+    const reply = files?.length && !result.error ? { ...result, files } : result;
+    if (!voice || reply.error) return reply;
+    const confirmed = () => !invalid && settled && !signal.aborted && !runSignal.aborted && uncontested(true) && exactBranch();
+    // A new disclosure after model execution: don't hand its answer to a
+    // speech provider on an attachment grant lost during the turn.
+    if (voice.canRequest && reply.text) {
+      requireProof(confirmed() && await Promise.race([voice.authorizeSpeech(), abandon]) === true && confirmed());
+    }
+    const spoken = await Promise.race([finalVoiceReply(voice,reply,blocks,confirmed), abandon]);
+    return spoken && confirmed() ? spoken : withheld();
   } catch { return signal?.aborted ? unconfirmed() : withheld(); }
   finally {
     disarm?.(); clearTimeout(timer);

@@ -24,7 +24,7 @@ export async function setup(agentDir, { ask, print }) {
   }
   const p = invoke('inspect', args);
   if (p.occupied) throw Error('The pi-ferry sibling already exists. Nothing overwritten. See the upgrade instructions.');
-  print(`Install the Ferry extension only:\n  ${p.target}\n  ${p.files} files · SHA-256 ${p.sha256}\nNo Telegram changes, token access, connection or service restart.`);
+  print(`Install the Ferry extension only:\n  ${p.target}\n  ${p.files} files · SHA-256 ${p.sha256}\nIf a standalone pi-ferry package or another Ferry extension path is already configured, cancel; do not install both.\nNo Telegram changes, token access, connection or service restart.`);
   if (!await ask('Install this reviewed snapshot?')) return false;
   const pinned = ['--agent-dir', agentDir, '--expect', p.sha256, ...(group ? ['--trust-profile-group'] : [])];
   invoke('install', pinned); invoke('check', pinned);

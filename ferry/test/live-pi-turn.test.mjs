@@ -6,13 +6,13 @@ import { mkdir, mkdtemp, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
-import { runLivePiTurn } from '../live-pi-turn.mjs';
+import { runLivePiTurn, liveOutputGrant } from '../live-pi-turn.mjs';
 
 // Only run the SDK in a child with a fresh HOME, cwd, agent dir, no inherited
 // credentials and a closed in-process model. Repo dependencies are SDK 1.0,
 // NOT the 1.6 SDK embedded in the pinned normal Web factory.
 const pkg = process.env.FERRY_TEST_WEB_PACKAGE ?? '/opt/pi-web/node_modules/@agegr/pi-web';
-test('pinned Web SDK 1.6: literal input, real tool loop, steer, nextTurn and stop', {
+test('pinned Web SDK 1.6: literal/media inputs, real read and artifact tools, steer, nextTurn and stop', {
   skip: !process.env.FERRY_TEST_WEB_PACKAGE && !existsSync(pkg) && 'set FERRY_TEST_WEB_PACKAGE for SDK 1.6',
 }, async t => {
   const root = await mkdtemp('/tmp/ferry-live-turn-'), cwd = join(root, 'work'), agentDir = join(root, 'agent');
@@ -57,7 +57,7 @@ function fixture() {
     message(m); emit('turn_end', { message: m, toolResults: [] }); emit('agent_end', { messages, willRetry });
     owner = undefined; inner.isIdle = true; emit('agent_settled', { aborted: false }); dispatch.resolve();
   }
-  return { w, inner, run, stop, send: (text = '/literal') => runLivePiTurn(w, text, stop.signal, () => current), dispatch, emit,
+  return { w, inner, run, stop, send: (text = '/literal',media) => runLivePiTurn(w, text, stop.signal, () => current,media), dispatch, emit,
     append, message, start, source, end, get sent() { return sent; }, get signal() { return agent.signal; },
     stale: () => { current = false; }, replaceSignal: () => { owner = new AbortController(); }, queue: () => { queued = true; },
     assertDone(count = 1, cancelled = 0) { assert.equal(dispatchCount, count); assert.equal(aborts, cancelled);
@@ -117,6 +117,31 @@ test('stop detaches promptly in startup, queue drain and replacement gaps, even 
   ].map(change => f => { f.start(); f.source(); f.emit('message_start', { message: answer() }); change(f); })]) {
     const f = fixture(), result = f.send(); setup(f); f.stop.abort(); rejected(await result); f.assertDone();
     f.dispatch.reject(Error('private late failure'));
+  }
+});
+
+test('the registered recorder requires the observed source, exact session, current branch and executing top-level call/arguments before IO', async () => {
+  const ctx = f => ({sessionManager:f.inner.sessionManager,signal:f.signal});
+  for (const change of ['manager','core','queue','branch','stale','foreign-id','different-path','none']) {
+    const f = fixture(); let reads = 0;
+    const media = {content:'test',outputDir:'/private/turn/out',files:()=>[],record:async (_paths,guard) => { guard(); reads++; }};
+    const result = f.send('test',media), grant = liveOutputGrant(f.inner,f.sent);
+    assert.equal(liveOutputGrant(f.inner,{ ...f.sent, content:'other' }),undefined);
+    const paths = ['/private/turn/out/output'];
+    const record = (c=ctx(f),id='call',p=paths) => grant.record(id,p,new AbortController().signal,c);
+    await assert.rejects(record()); f.start(); f.source(); await assert.rejects(record());
+    const assistant = {role:'assistant',stopReason:'toolUse',content:[{type:'toolCall',id:'call',name:'ferry_attach',arguments:{paths}}]};
+    f.message(assistant); await assert.rejects(record());
+    f.emit('tool_execution_start',{toolCallId:'call',toolName:'ferry_attach'});
+    if (change === 'manager') await assert.rejects(record({...ctx(f),sessionManager:{}}));
+    if (change === 'foreign-id') await assert.rejects(record(ctx(f),'foreign'));
+    if (change === 'different-path') await assert.rejects(record(ctx(f),'call',['/private/other']));
+    if (change === 'core') f.replaceSignal(); if (change === 'queue') f.queue(); if (change === 'stale') f.stale();
+    if (change === 'branch') f.append({type:'custom_message',content:'another source'});
+    if (['core','queue','stale','branch'].includes(change)) await assert.rejects(record());
+    if (change === 'none') { await record(); await assert.rejects(record()); }
+    assert.equal(reads,change === 'none' ? 1 : 0);
+    f.dispatch.resolve(); rejected(await result); await assert.rejects(record()); f.assertDone();
   }
 });
 

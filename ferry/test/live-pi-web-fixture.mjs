@@ -3,24 +3,14 @@ import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import http from 'node:http';
-import { dirname, join } from 'node:path';
+import { join } from 'node:path';
 import { duplexPair } from 'node:stream';
 import { setTimeout as delay } from 'node:timers/promises';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
+import { root, agentDir, workspace, marker, proof, remote, follow, final, detail, firstOnly, secondOnly, prepareProfile, sessions, web, checkVisible, checkedToolFollowup } from './live-pi-web-session-fixture.mjs';
 
-const [pkg] = process.argv.slice(2), { HOME:root, PI_CODING_AGENT_DIR:agentDir } = process.env;
-const workspace = process.cwd();
-assert.ok(/^\/tmp\/ferry-live-pi-[A-Za-z0-9]+$/.test(root) && workspace === join(root,'project') && agentDir === join(root,'agent'));
-assert.equal(process.permission.has('net'),false);
-assert.equal(process.permission.has('child'),false);
-assert.throws(() => readFileSync('/etc/passwd'), { code:'EACCES' }); // Landlock, not a mock of fs
-const marker = 'Disposable project context for the stock-Web verification.';
-const proof = 'This value came from the ordinary Pi read tool.';
-writeFileSync(join(workspace,'AGENTS.md'),marker);
-writeFileSync(join(workspace,'proof.txt'),proof);
-writeFileSync(join(agentDir,'models.json'),JSON.stringify({providers:{fixture:{baseUrl:'http://127.0.0.1:1/v1',api:'openai-completions',apiKey:'fixture-only',models:[{id:'stock-web-test'}]}}}));
-const extension = fileURLToPath(new URL('../pi-extension.mjs',import.meta.url));
-writeFileSync(join(agentDir,'settings.json'),JSON.stringify({ packages:[extension], defaultProvider:'fixture',defaultModel:'stock-web-test', retry:{enabled:false},cacheWarming:'off' }));
+const [pkg] = process.argv.slice(2);
+prepareProfile({packages:[fileURLToPath(new URL('../pi-extension.mjs',import.meta.url))]});
 const telegram = join(agentDir,'telegram.json');
 writeFileSync(telegram,'{}\n'); utimesSync(telegram,1,2);
 const token = 'ferry_int_' + randomBytes(32).toString('base64url');
@@ -40,7 +30,7 @@ const bridge = http.createServer(async (req,res) => {
     clientId ??= body.client_id; assert.match(clientId,/^[0-9a-f]{32}$/); assert.equal(body.client_id,clientId);
     let reply;
     if (req.url === '/api/v1/ai/claim') {
-      claims++; assert.equal(body.controls_version,2); assert.equal(typeof body.busy,'boolean');
+      claims++; assert.equal(req.headers['x-ferry-ai-media'],'1'); assert.equal(body.media_version,undefined); assert.equal(body.controls_version,2); assert.equal(typeof body.busy,'boolean');
       if (body.busy) busyClaims++;
       const job = !body.busy || waiting?.payload.text === '/abort' ? waiting : null;
       if (job) { assert.equal(outstanding,undefined); outstanding = waiting; waiting = undefined; }
@@ -70,71 +60,17 @@ async function ferry(kind,text) {
   await until(() => result,`Ferry result for job ${nextId}`); return result;
 }
 
-const { loadPiWeb } = await import('../../host/pi-web.mjs');
-const { pinnedLivePiWeb } = await import('../live-pi-web.mjs');
-const native = await pinnedLivePiWeb(pkg);
-const {sdk, manager} = await loadPiWeb({pkg}); // Independent oracle: SDK class and the manager used by the Web UI.
-const ai = await import(pathToFileURL(join(dirname(dirname(pkg)),'@earendil-works/pi-ai/dist/index.js')));
-assert.equal(sdk.getAgentDir(),agentDir);
-const first = (await manager.OF('control','',workspace)).session;
-const second = await native.createRegular(workspace);
-const wrappers = [first,second], logs = new Map(), calls = [], tools = new Map(), inners = new Map(), reads = [];
-const firstOnly = 'First Web session private history.', secondOnly = 'Second Web session local history.';
-const remote = 'Inspect the fixture file.', follow = 'Give more detail.';
-const final = 'File checked.', detail = 'Follow-up stayed in the second Web session.';
-function fakeInference(w, model, ctx) {
-  const last = ctx.messages.at(-1), input = JSON.stringify(last.content);
-  const system = ctx.messages.filter(m=>m.role==='system'); // SDK 1.6 carries tool declarations in system messages.
-  calls.push({w,input,messages:JSON.stringify(ctx.messages),tools:system.flatMap(m=>m.toolsAdded ?? []).map(t=>t.name),system:JSON.stringify(system)});
-  const toolCall = last.role === 'user' && input.includes(remote);
-  const text = last.role === 'toolResult' ? final+'\n<!-- ferry_button [[{Details|'+follow+'}]] -->' : input.includes(follow) ? detail : 'Local turn complete.';
-  const stream = ai.createAssistantMessageEventStream();
-  const msg = { role:'assistant', provider:model.provider, api:model.api, model:model.id, timestamp:Date.now(),
-    content:toolCall ? [{type:'toolCall',id:'fixture-read',name:'read',arguments:{path:'proof.txt'}}] : [{type:'text',text}],
-    stopReason:toolCall?'toolUse':'stop', usage:{input:5,output:2,totalTokens:7,cacheRead:0,cacheWrite:0,cost:{input:0,output:0,cacheRead:0,cacheWrite:0,total:0}} };
-  stream.push({type:'start',partial:{...msg,content:[]}});
-  stream.push({type:'done',reason:msg.stopReason,message:msg}); stream.end(); return stream;
-}
-async function web(w,message) {
-  await w.send({type:'prompt',message});
-  await until(() => !w.isRunning() && w.getDebugSnapshot().run.mutatingCommands === 0,'Web command settled');
-}
+const harness = await sessions({pkg,runtime:new URL('../../',import.meta.url)});
+const {native, sdk, manager, first, second, wrappers, logs, calls, tools, inners, fakeInference, status} = harness;
 try {
-  for (const w of wrappers) {
-    await w.waitUntilReady();
-    assert.equal(w.cwd,workspace); assert.ok(w.isAlive() && !w.isChatOnly() && !w.hasSuppressedCompletionNotifications());
-    assert.ok(w.inner instanceof sdk.AgentSession); assert.equal(w.inner.sessionManager.getSessionId(),w.sessionId);
-    assert.equal(manager.hH(w.sessionId),w); assert.equal(native.findLive(w.sessionId),w);
-    inners.set(w,w.inner); tools.set(w,w.inner.getActiveToolNames()); for (const name of ['read','bash','edit','write']) assert.ok(tools.get(w).includes(name));
-    const {commands} = await w.send({type:'get_commands'});
-    assert.deepEqual(commands.map(c=>c.name).filter(n=>n.startsWith('ferry-')).sort(),['ferry-connect','ferry-disconnect','ferry-share','ferry-status','ferry-unshare']);
-    assert.ok(!commands.some(c=>c.name.startsWith('telegram-')));
-    assert.equal(w.inner.model.id,'stock-web-test'); assert.ok(w.inner.systemPrompt.includes(marker));
-    // Replace just this disposable Agent's provider stream. Real prompt, system
-    // instructions, extensions, tools, storage and Web subscriptions stay bound.
-    w.inner.agent.streamFunction = (m,c) => fakeInference(w,m,c);
-    const events = []; logs.set(w,events);
-    w.onEvent(e => {
-      if (e.toolName === 'read' && ['tool_execution_start','tool_execution_end'].includes(e.type)) reads.push([w.sessionId,e.type]);
-      if (e.type === 'extension_ui_request') {
-        events.push(e);
-        if (e.method === 'input' || e.method === 'confirm') {
-          const answer = e.method === 'confirm' ? {confirmed:true} : {value:e.placeholder};
-          void w.send({type:'extension_ui_response',id:e.id,...answer}).catch(err=>{protocolError=err;});
-        }
-      }
-    });
-  }
-  assert.notEqual(first.sessionId,second.sessionId);
   assert.equal(native.findLive(second.sessionId.slice(0,8)),undefined);
-  await web(first,firstOnly); await web(second,secondOnly);
+  await web(first,firstOnly); await web(second,secondOnly); checkVisible(harness);
   assert.ok(calls.every(call => !call.system.includes('shared Ferry Agent timeline')), 'ordinary Pi inputs are not Ferry turns');
   const count = calls.length; assert.equal(count,2,wrappers.map(w=>w.inner.messages.at(-1)?.errorMessage).join('; ')); assert.equal(claims,0,'no auto-connect');
-  assert.deepEqual(manager.Bp().map(r=>r.id).sort(),wrappers.map(w=>w.sessionId).sort()); // NOT includeTransient
-  for (const w of wrappers) assert.ok(w.sessionFile.startsWith(agentDir+'/sessions/'));
   await web(first,'/ferry-connect');
   const messages = w => logs.get(w).filter(e=>e.method==='notify').map(e=>e.message).join('\n');
   assert.match(messages(first),/Connected\. Open Agent/,messages(first)); assert.ok(claims>0);
+  await status(first,/shared and selected/); await status(second,/not shared/);
   const panel = await ferry('command','/start'); assert.ok(!panel.error && panel.inline_keyboard.flat().some(b=>b.command==='/model'));
   first.inner.setSessionName('Fixture shared first'); second.inner.setSessionName('Fixture private second');
   const compact = await ferry('command','/compact'); assert.match(compact.text,/did not start compaction/i); assert.equal(compact.inline_keyboard,undefined); assert.equal(calls.length,count,'no remote compaction on a multi-writer live session');
@@ -142,21 +78,31 @@ try {
   assert.match(before.text,/Fixture shared first/); assert.doesNotMatch(before.text,/Fixture private second/);
   const denied = await ferry('command',`/sessions ${second.sessionId}`); assert.equal(denied.error,true);
   await web(second,'/ferry-share'); assert.match(messages(second),/Shared\./);
+  await status(second,/shared but not selected/);
   const after = await ferry('command','/sessions active'); assert.match(after.text,/Fixture private second/);
   const selected = await ferry('command',`/sessions ${second.sessionId}`);
   assert.match(selected.text,/Connected to Fixture private second/); assert.equal(calls.length,count,'no model work for controls');
+  await status(second,/shared and selected/); await status(first,/shared but not selected/);
   const answer = await ferry('prompt',remote);
   assert.equal(answer.text,final); assert.ok(!answer.error);
   const ticket = answer.inline_keyboard.flat().find(b=>b.text==='Details')?.prompt; assert.match(ticket,/^ferry:follow:/);
   const next = await ferry('action',ticket); assert.equal(next.text,detail); assert.ok(!next.error);
-  assert.deepEqual(reads,[[second.sessionId,'tool_execution_start'],[second.sessionId,'tool_execution_end']]);
-  const remoteCalls = calls.slice(count); assert.equal(remoteCalls.length,3,'one read, one answer, one follow-up');
-  for (const call of remoteCalls) {
-    assert.equal(call.w,second); assert.ok(call.messages.includes(secondOnly) && !call.messages.includes(firstOnly));
-    assert.ok(call.system.includes(marker)); assert.ok(call.system.includes('shared Ferry Agent timeline'), 'only the marked turn gets delivery guidance'); assert.ok(call.tools.includes('read'));
-  }
-  assert.ok(remoteCalls[1].input.includes(proof)); assert.ok(remoteCalls[2].messages.includes(final) && remoteCalls[2].input.includes(follow));
+  checkedToolFollowup(harness,count);
+  assert.ok(calls.every(call => !call.tools.includes('ferry_attach') && !call.system.includes('[ferry_output_directory]')), 'legacy claim: no ambient, local, or misleading file delivery grant');
   const replay = await ferry('action',ticket); assert.equal(replay.error,true); assert.equal(calls.length,count+3);
+  // A local command itself increments Web's mutatingCommands. It must be
+  // possible to withdraw the issuing unselected wrapper without closing A.
+  assert.match((await ferry('command',`/sessions ${first.sessionId}`)).text,/Connected to Fixture shared first/);
+  await web(second,'/ferry-unshare'); assert.match(messages(second),/no longer shared/);
+  await status(first,/shared and selected/); await status(second,/not shared/);
+  const remaining = await ferry('command','/sessions active'); assert.match(remaining.text,/Fixture shared first/); assert.doesNotMatch(remaining.text,/Fixture private second/);
+  assert.equal((await ferry('command',`/sessions ${second.sessionId}`)).error,true);
+  await web(second,'Private Web input after withdrawal.'); assert.equal(calls.length,count+4);
+  assert.equal(calls.at(-1).w,second); assert.match(calls.at(-1).input,/Private Web input after withdrawal/);
+  const ordinary = calls.at(-1);
+  assert.ok(ordinary.messages.includes(final) && ordinary.messages.includes('shared Ferry Agent timeline'),'previous shared history remains');
+  assert.ok(ordinary.system.includes(marker) && !ordinary.system.includes('shared Ferry Agent timeline'),'effective local system prompt no longer carries Ferry routing');
+  assert.equal(second.inner.messages.at(-1).stopReason,'stop');
   // Exercise the extension's /new path as well as the independent OF baseline.
   // The normal Web list (not its includeTransient debug mode) must contain the
   // new wrapper, with its file and normal tools, before it gets any model turn.
@@ -172,7 +118,7 @@ try {
   assert.equal(fresh.sessionFile,freshRow.path); assert.ok(existsSync(freshRow.path));
   assert.deepEqual(fresh.inner.getActiveToolNames(),tools.get(first)); tools.set(fresh,tools.get(first));
   inners.set(fresh,fresh.inner); assert.ok(!fresh.inner.messages.some(m=>m.role==='assistant'));
-  assert.ok(fresh.inner.systemPrompt.includes(marker)); assert.equal(calls.length,count+3);
+  assert.ok(fresh.inner.systemPrompt.includes(marker)); assert.equal(calls.length,count+4);
   // This turn belongs to Web, not Ferry. Even when it is on Ferry's selected
   // wrapper neither a remote /abort nor stopping the connector may cancel it.
   const hold = Promise.withResolvers(); let localSignal;
@@ -183,8 +129,9 @@ try {
   try {
     await until(()=>localSignal,'local Web turn reached provider');
     const beforeBusy = busyClaims; await until(()=>busyClaims > beforeBusy,'Ferry heartbeat reports Web busy');
-    const abort = await ferry('command','/abort'); assert.match(abort.text,/No active local turn to interrupt/);
+    const abort = await ferry('command','/abort'); assert.match(abort.text,/no Ferry turn is active.*No interruption requested/i);
     await web(first,'/ferry-disconnect'); assert.match(messages(first),/Ferry disconnected/);
+    await status(second,/Ferry is disconnected/);
     assert.equal(localSignal.aborted,false); assert.ok(fresh.isRunning());
   } finally { hold.resolve(); await local; }
   assert.equal(fresh.inner.messages.at(-1).stopReason,'stop');

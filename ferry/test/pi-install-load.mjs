@@ -25,7 +25,7 @@ assert.deepEqual(errors, []);
 assert.deepEqual(extensions.map(e => e.resolvedPath).sort(), ['pi-ferry', 'pi-telegram'].map(n => join(agent, 'extensions', n, 'index.ts')));
 const ferry = extensions.find(e => e.resolvedPath === join(target, 'index.ts'));
 assert.deepEqual([...ferry.commands.keys()].sort(), ['ferry-connect', 'ferry-disconnect', 'ferry-share', 'ferry-status', 'ferry-unshare']);
-assert.equal(ferry.tools.size, 0);
+assert.deepEqual([...ferry.tools.keys()], ['ferry_attach']);
 assert.ok(!ferry.handlers.has('session_start'));
 assert.ok(loaded.has('ferry/pi-extension.mjs'));
 assert.ok(!loaded.has('ferry/worker.mjs'));

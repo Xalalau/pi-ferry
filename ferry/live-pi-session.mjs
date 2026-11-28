@@ -2,9 +2,12 @@
 // extensions, context and configured provider. This is not the tool-free connector.
 import { isAbsolute, resolve } from 'node:path';
 import { SESSION_ID } from '../host/core.mjs';
+import { configureTemplateSharing } from './live-templates.mjs';
 import { filterSessionGroup } from '../host/navigation.mjs';
 import { credentialLike } from './local.mjs';
 import { maxTextBytes } from './views.mjs';
+import { stageMedia, TranscriptionUnavailable } from './media-stage.mjs';
+import { createFerryVoiceSession } from './voice.mjs';
 
 const compactLocalNotice = 'Ferry did not start compaction. When this session is idle, open it in Pi Web and run Pi’s native /compact locally.';
 const refuse = () => { throw Error('Live Pi operation unavailable or no longer authorized.'); };
@@ -34,8 +37,9 @@ function interruptible(task, signal) {
 export function createLivePiSession({ findLive, createRegular, refreshIndex, archiveState, setArchived, keepAlive, workspace, runTurn }) {
   check([findLive, createRegular, refreshIndex, archiveState, setArchived, runTurn].every(f => typeof f === 'function') &&
     (keepAlive === undefined || typeof keepAlive === 'function') && typeof workspace === 'string' && isAbsolute(workspace) && resolve(workspace) === workspace);
-  const entries = new Map(), byWrapper = new WeakMap(), retired = new Set();
-  let selected, release, operation, closed = false, initial = true;
+  const entries = new Map(), byWrapper = new WeakMap(), retired = new Set(), pendingControls = new Set();
+  const reviewGuards = new WeakMap(); // Fresh cancellation signal per reviewed run, never keyed by prompt text.
+  let selected, release, operation, selectionEpoch = 0, closed = false, initial = true;
 
   function regular(w, id, inner, sm) {
     // Look up only the candidate ID. Test identities BEFORE getters which on
@@ -54,14 +58,18 @@ export function createLivePiSession({ findLive, createRegular, refreshIndex, arc
     check(regular(w, id, inner, sm));
     const file = w.sessionFile;
     check(typeof file === 'string' && isAbsolute(file) && inner.sessionFile === file && sm.getSessionFile() === file);
-    return { id, w, inner, sm, file, stale: false };
+    return { id, w, inner, sm, file, stale: false, voice: createFerryVoiceSession(sm) };
   }
-  function exact(s) {
+  function intact(s) {
     if (!s || closed || s.stale || retired.has(s.id)) return false;
     try {
       if (regular(s.w, s.id, s.inner, s.sm) && s.w.sessionFile === s.file && s.inner.sessionFile === s.file && s.sm.getSessionFile() === s.file) return true;
     } catch { /* Uncertain liveness cannot re-arm this grant. */ }
-    s.stale = true;
+    s.stale = true; s.voice.close();
+    return false;
+  }
+  function exact(s) {
+    if (intact(s)) return true;
     if (operation?.refs.has(s)) operation.cancel.abort();
     return false;
   }
@@ -81,17 +89,40 @@ export function createLivePiSession({ findLive, createRegular, refreshIndex, arc
     const previous = release;
     const lease = s && keepAlive?.(s.w, () => selected === s && granted(s));
     check(lease === undefined || typeof lease === 'function');
-    selected = s; release = lease; initial = false; previous?.();
+    selected = s; selectionEpoch++; release = lease; initial = false; previous?.();
   }
-  function unpublish(id) {
-    const s = entries.get(id);
-    // Even a factory that has not returned its fresh ID must not complete an
-    // old /new across a local withdrawal.
-    if (operation?.creating || (s && operation?.refs.has(s))) operation.cancel.abort();
-    if (!s) return false;
-    entries.delete(id); byWrapper.delete(s.w); retired.add(id); s.stale = true;
-    if (selected === s) bind(undefined);
-    return true;
+  function publication(w) {
+    const s = byWrapper.get(w);
+    if (closed || !w) return 'not shared';
+    if (retired.has(s ? s.id : w.sessionId)) return 'retired';
+    if (!s) return entries.has(w.sessionId) ? 'stale' : 'not shared';
+    return !intact(s) ? 'stale' : s === selected ? 'selected' : 'shared';
+  }
+  function withdrawal(w) {
+    const status = publication(w);
+    // Only Ferry can serialize detachment against its queue. No queue sample,
+    // Web idle snapshot or confirmation in Pi confers authority to do that.
+    if (status !== 'shared') return status;
+    const s = byWrapper.get(w);
+    if (pendingControls.size || operation?.navigating || operation?.refs.has(s) || !idle(s, true)) return 'busy';
+    return 'available';
+  }
+  function unpublish(w) {
+    const status = withdrawal(w);
+    if (status !== 'available') return status;
+    const s = byWrapper.get(w);
+    // Numbered snapshots and opaque chooser tickets bind an ID, not a grant
+    // generation. Retire both ID and wrapper until this worker is replaced.
+    s.templates = undefined;
+    entries.delete(s.id); retired.add(s.id); s.voice.close();
+    return 'withdrawn';
+  }
+  // A command can be resolving a picker before it has acquired an adapter
+  // operation, or publishing its receipt after navigation has finished.
+  function holdControl() {
+    const hold = {};
+    pendingControls.add(hold);
+    return () => pendingControls.delete(hold);
   }
   function attachPublished(w) {
     const s = byWrapper.get(w);
@@ -101,18 +132,22 @@ export function createLivePiSession({ findLive, createRegular, refreshIndex, arc
 
   // pendingPrompts is max(0, pendingPromptCount - 1) in Web 0.18.0.
   // promptRunning, NOT pendingPrompts alone, catches the first external prompt.
-  function noWebWriter(s, snap) {
+  function noWebWriter(s, snap, localCommand = false) {
     const r = snap?.run;
     return snap?.sessionId === s.id && snap.state === 'alive' && snap.stale === false && snap.extensions === 'bound' &&
-      r?.mutatingCommands === 0 && r.promptRunning === false && r.pendingPrompts === 0 && r.replacement === null &&
+      (r?.mutatingCommands === 0 || localCommand && r?.mutatingCommands === 1) &&
+      (r.promptRunning === false || localCommand && r.promptRunning === true) && r.pendingPrompts === 0 && r.replacement === null &&
       r.waitingForMcp === false && r.queuedMessages === 0 && r.bashRunning === false && s.inner.pendingMessageCount === 0;
   }
-  function idle(s) {
+  function idle(s, localCommand = false) {
     const snap = s.w.getDebugSnapshot();
-    return noWebWriter(s, snap) && snap.awaitingInput === false && snap.pendingUiRequests === 0 && snap.customUis === 0 &&
+    // A slash command sent as a Web prompt itself occupies the prompt and
+    // mutating-command slots. Allow that only for withdrawing its own grant.
+    const ownPrompt = localCommand && snap?.run?.promptRunning === true;
+    return noWebWriter(s, snap, localCommand) && snap.awaitingInput === false && snap.pendingUiRequests === 0 && snap.customUis === 0 &&
       s.inner.hasPendingBashMessages === false && s.inner.agent.hasQueuedMessages() === false &&
-      snap.run.streaming === false && snap.run.running === false && snap.run.runningTools === 0 && snap.run.retrying === false && snap.run.compacting === false &&
-      s.w.isRunning() === false && s.inner.isIdle === true;
+      snap.run.streaming === false && snap.run.running === ownPrompt && snap.run.runningTools === 0 && snap.run.retrying === false && snap.run.compacting === false &&
+      s.w.isRunning() === ownPrompt && s.inner.isIdle === true;
   }
   const commandStamp = s => { const c = s.w.getDebugSnapshot().lastCommand; return c ? `${c.at}/${c.type}` : null; };
   const checkpoint = s => {
@@ -131,7 +166,7 @@ export function createLivePiSession({ findLive, createRegular, refreshIndex, arc
     check(!closed && !operation && !inputSignal?.aborted && (source ? granted(source) && idle(source) : detached));
     const cancel = new AbortController();
     const op = operation = { cancel, signal: inputSignal ? AbortSignal.any([cancel.signal, inputSignal]) : cancel.signal,
-      source, refs: new Set(source ? [source] : []) };
+      source, reviewCurrent: reviewGuards.get(inputSignal), refs: new Set(source ? [source] : []) };
     // A worker interrupt requests cancellation of *our* turn; unlike owner
     // revocation it doesn't invalidate the identity proof runTurn needs to
     // confirm that interrupt. Even an uncooperative turn cannot hold stop open.
@@ -158,7 +193,7 @@ export function createLivePiSession({ findLive, createRegular, refreshIndex, arc
   }
   async function navigate(id, create) {
     return exclusive(async op => {
-      op.creating = create;
+      op.navigating = true;
       const sourceCurrent = checkpoint(op.source);
       let s;
       if (create) {
@@ -196,7 +231,7 @@ export function createLivePiSession({ findLive, createRegular, refreshIndex, arc
     let held = true;
     const releaseLock = () => { if (held) { held = false; unlock(); } };
     op.cancel.signal.addEventListener('abort', releaseLock, { once: true });
-    try { check(op.current() && !op.signal.aborted && unchanged()); return await act(s); }
+    try { check(op.current() && !op.signal.aborted && unchanged() && (!op.reviewCurrent || op.reviewCurrent())); return await act(s); }
     finally { op.cancel.signal.removeEventListener('abort', releaseLock); releaseLock(); }
   }
   function candidates(s) {
@@ -225,8 +260,29 @@ export function createLivePiSession({ findLive, createRegular, refreshIndex, arc
     return Object.hasOwn(index.sessions, s.id) && filterSessionGroup([s], index, 'archived').length === 1;
   }
   return Object.freeze({
-    mode: 'live-pi', state, publish, unpublish, attachPublished,
-    isPublished: w => !closed && byWrapper.has(w), // Includes a stale original for local shutdown hooks ONLY.
+    mode: 'live-pi', mediaVersion: 1, state, publish, publication, withdrawal, unpublish, attachPublished, holdControl,
+    voiceSettings: () => granted(selected) ? selected.voice.settings() : undefined,
+    setVoice: (expected, change) => exclusive(op => op.source.voice.configure(expected, change)),
+    async configureTemplates(w, ui, current) {
+      const s = byWrapper.get(w); check(granted(s));
+      const attempt = s.templateDialog = {};
+      return configureTemplateSharing(s.inner, ui, () => current() && granted(s) && s.templateDialog === attempt, policy => { s.templates = policy; });
+    },
+    templateSnapshot() {
+      const s = selected, policy = s?.templates, epoch = selectionEpoch;
+      if (!policy || operation || !granted(s) || !idle(s) || !policy.current()) return;
+      const unchanged = checkpoint(s), thinking = s.inner.thinkingLevel;
+      return { items: policy.items, current: () => epoch === selectionEpoch && selected === s && granted(s) && s.templates === policy &&
+        unchanged() && s.inner.thinkingLevel === thinking && policy.current() };
+    },
+    async runTemplate(review, signal) {
+      check(review.current());
+      const attempt = AbortSignal.any([signal]);
+      reviewGuards.set(attempt, review.current);
+      try { return await this.run(review.text, attempt); } finally { reviewGuards.delete(attempt); }
+    },
+    // Membership (including a stale original) for fail-closed lifecycle teardown only.
+    isPublished: w => entries.has(byWrapper.get(w)?.id),
     info() {
       const s = granted(selected) ? selected : undefined, stats = s?.inner.getSessionStats(), model = descriptor(s?.inner.model);
       return { id: s?.id ?? null, name: s ? nameOf(s) : '', provider: model?.provider ?? '', model: model?.id ?? '',
@@ -238,10 +294,10 @@ export function createLivePiSession({ findLive, createRegular, refreshIndex, arc
       const rows = [...entries.values()].filter(granted);
       if (!rows.length) return [];
       const index = archiveState();
-      return rows.filter(granted).map(s => ({ id: s.id, name: nameOf(s), archived: archived(s, index) }));
+      return rows.filter(granted).map(s => ({ id: s.id, name: nameOf(s), archived: archived(s, index), busy: !!operation?.refs.has(s) || !idle(s) }));
     },
     selectSession: id => navigate(id, false), createSession: () => navigate(undefined, true),
-    disconnect: () => exclusive(() => bind(undefined), true),
+    disconnect: () => exclusive(op => { op.navigating = true; bind(undefined); }, true),
     setArchived: (id, value) => exclusive(async op => {
       const s = entries.get(id); check(typeof value === 'boolean' && granted(s) && idle(s)); op.refs.add(s);
       const unchanged = checkpoint(s), index = await setArchived(id, value);
@@ -278,22 +334,60 @@ export function createLivePiSession({ findLive, createRegular, refreshIndex, arc
     // Route /compact to this notice BEFORE offering any remote confirmation.
     compactLocalNotice,
     compact: async () => { throw Error(compactLocalNotice); },
-    run: (text, signal) => exclusive(op => withPromptAdmission(op, async s => {
-      check(typeof text === 'string' && text.trim() && text.isWellFormed() && Buffer.byteLength(text) <= maxTextBytes && !credentialLike(text));
+    run: (text, signal, mediaJob) => exclusive(op => withPromptAdmission(op, async s => {
+      check(typeof text === 'string' && (text.trim() || mediaJob?.attachments?.length) && text.isWellFormed() && Buffer.byteLength(text) <= maxTextBytes && !credentialLike(text));
       const model = s.inner.model, stamp = commandStamp(s);
       const current = op.observe = () => {
         const ok = op.current() && s.inner.model === model && noWebWriter(s, s.w.getDebugSnapshot()) && commandStamp(s) === stamp;
         if (!ok) op.cancel.abort(); // Latch observed contamination; don't accept a later idle snapshot as proof.
         return ok;
       };
-      check(current() && !op.signal.aborted); op.dispatched = true;
-      const result = await runTurn(s.w, text, op.signal, current);
-      check(current() && idle(s)); return result;
+      const unchanged = checkpoint(s), preflight = () => check(current() && !op.signal.aborted && unchanged());
+      let stage, voice, unobserve;
+      try {
+        if (mediaJob) {
+          // Only runWorker's negotiated, leased prompt admission supplies this
+          // media port. A local turn, action, template or legacy job gets none.
+          const settings = s.voice.settings();
+          if (settings.input || settings.replyMode !== 'off') {
+            preflight(); check(typeof mediaJob.current === 'function');
+            voice = { ...s.voice.turn({ signal: op.signal, isCurrent: () => current() && mediaJob.current() === true }),
+              authorizeSpeech:() => mediaJob.authorize(op.signal) };
+            // Before sendCustomMessage we own no SDK events. An intervening
+            // writer while fetching/transcribing invalidates the whole attempt.
+            unobserve = s.inner.subscribe(() => op.cancel.abort()); check(typeof unobserve === 'function');
+          }
+          const tools = s.inner.getActiveToolNames();
+          const output = tools.includes('ferry_attach') && (tools.includes('write') || tools.includes('bash'));
+          const inline = () => model?.input?.includes('image') === true && s.inner.settingsManager?.getBlockImages() === false;
+          const vision = inline();
+          if (output || mediaJob.attachments) stage = await stageMedia({attachments:mediaJob.attachments,
+            read:(id,size) => mediaJob.read(id,size,op.signal), authorize:() => mediaJob.authorize(op.signal)},text,vision,output,preflight,voice);
+          // Admission for Pi is after the last byte AND any slow transcription.
+          // A denial, stale local branch, or uncertain check is never text input.
+          preflight(); check(await mediaJob.authorize(op.signal) === true);
+          check(!vision || inline());
+        }
+        preflight(); voice?.assertCurrent(); unobserve?.(); unobserve = undefined; op.dispatched = true;
+        const result = await runTurn(s.w, text, op.signal, current, stage, voice);
+        check(current() && idle(s));
+        if (voice && !result.error) {
+          const settled = checkpoint(s); await stage?.close(); stage = undefined;
+          voice.assertCurrent(); check(settled());
+        }
+        return result;
+      } catch (error) {
+        if (error instanceof TranscriptionUnavailable && !op.dispatched) {
+          preflight(); check(mediaJob.current() === true);
+          return { error: true, text: 'Local transcription unavailable. Ferry did not send this prompt to Pi. Check the recording and this session’s speech settings.' };
+        }
+        throw error;
+      } finally { unobserve?.(); voice?.close(); await stage?.close(); }
     }), false, signal),
     close() {
       if (closed) return;
       closed = true; operation?.cancel.abort();
-      for (const s of entries.values()) byWrapper.delete(s.w);
+      for (const s of entries.values()) { s.voice.close(); byWrapper.delete(s.w); }
       entries.clear(); retired.clear(); bind(undefined);
     },
   });

@@ -52,7 +52,7 @@ test('reject aliases, non-private literals, plaintext DNS and URL decorations be
   for (const s of bad) assert.throws(() => liveBridgeTransport(s, token()), { message: 'Invalid Ferry connector origin.' });
 });
 
-test('only fixed JSON POSTs with the operator token; reject bad input without a request', async t => {
+test('existing fixed JSON claim/result POSTs with the operator token; reject bad input without a request', async t => {
   const seen = [], secret = token();
   const port = await listen(t, http.createServer(async (req, res) => {
     const chunks = [];
@@ -66,7 +66,7 @@ test('only fixed JSON POSTs with the operator token; reject bad input without a 
   }
   t.mock.method(http.globalAgent, 'addRequest', () => { throw Error('unexpected global agent'); });
   const bridge = liveBridgeTransport(origin, secret), signal = new AbortController().signal;
-  assert.deepEqual(Object.keys(bridge).sort(), ['claim', 'result']);
+  assert.deepEqual(Object.keys(bridge).sort(), ['attachment', 'attachmentCheck', 'claim', 'result']);
   await assert.rejects(bridge.result('é'.repeat(256 * 1024), signal), failed);
   await assert.rejects(bridge.claim({}, AbortSignal.abort(secret)), failed);
   await assert.rejects(bridge.claim({ toJSON() { throw Error(secret); } }, signal), failed);

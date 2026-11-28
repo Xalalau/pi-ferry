@@ -1,6 +1,6 @@
 # Restricted, tool-free sessions on a compatible Pi Web source build
 
-**Want your existing Pi session with its tools?** Use the [separate Pi extension](ferry-pi-install.md) instead. This document is only for integrators who need special tool-free wrappers.
+**Want your existing Pi session with its tools?** Follow [Connect your running Pi Web](../README.md#connect-your-running-pi-web). For an isolated worker outside Web, use the [standalone quickstart](../ferry/README.md#standalone-quickstart). This document is only for integrators who need tool-free sessions inside a custom Web build.
 
 **Compatibility:** stock Pi Web 0.18.0 does **not** expose safe construction of a regular Web wrapper with a host-supplied, tool-free SDK runtime. `startFerryWeb({pkg, …})` alone refuses, before reading credentials, loading Web or claiming work. There is no minified-code rewrite, Node load hook, package modification or runtime patch. Use the real-session extension on the supported stock build, or the standalone connector for isolation. Hosted mode requires an explicitly integrated Web **source** build. Do not point it at a personal profile.
 
