@@ -1,8 +1,10 @@
-# Ferry connector reference
+# Standalone Ferry connector reference
+
+To connect **the Pi session already running in Pi Web**, with its actual tools and conversation, follow [Connect your running Pi Web](../README.md#connect-your-running-pi-web). The worker below is the isolated alternative.
 
 [`connect.mjs`](./connect.mjs) runs in the foreground for one managed Ferry timeline. It does not auto-load in Pi, start a model server or attach to an open terminal. The Telegram extension is separate.
 
-In a joined Ferry Web browser, open **Settings → Integrations → AI compatibility**, turn it on and choose **Generate AI token**. Confirm with your existing local app password if a local lock is configured. Save the show-once **AI token** in an owner-only file as in the [quickstart](../README.md#quickstart); pass its path to `--token-file`.
+In a joined Ferry Web browser, open **Settings → Integrations → AI compatibility**, turn it on and choose **Generate AI token**. Confirm with your existing local app password if a local lock is configured. Save the show-once **AI token** in an owner-only file as in the [standalone guide](../README.md#standalone-worker); pass its path to `--token-file`.
 
 **Manage API tokens** issues ordinary **API tokens** (**Read only** or **Read and write**). These do not work in pi-ferry.
 
@@ -43,10 +45,10 @@ The model can offer ordinary follow-ups using the existing button syntax:
 
 ```text
 Done.
-<!-- telegram_button [[{Details|Show details}{Shorter|Make it shorter}]] -->
+<!-- ferry_button [[{Details|Show details}{Shorter|Make it shorter}]] -->
 ```
 
-Ferry displays `Done.` plus **Details** and **Shorter**. The browser receives labels and opaque callback IDs; the worker resolves the follow-up only for the originating session. Choosing **Shorter** submits `Make it shorter` as a user turn, not a Pi command, approval, URL or shell action. This uses the original footer planner, not Telegram transport. The shared timeline and exports are not private. Avoid sensitive information in prompts and session names.
+Ferry displays `Done.` plus **Details** and **Shorter**. The browser receives labels and opaque callback IDs; the worker resolves the follow-up only for the originating session. Choosing **Shorter** submits `Make it shorter` as a user turn, not a Pi command, approval, URL or shell action. This uses the original footer planner, not Telegram transport; existing `telegram_button` footers remain compatible. The shared timeline and exports are not private. Avoid sensitive information in prompts and session names.
 
 ## Standalone commands
 

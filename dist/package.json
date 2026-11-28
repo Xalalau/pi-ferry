@@ -2,7 +2,7 @@
   "name": "@llblab/pi-telegram",
   "version": "0.60.1",
   "private": true,
-  "description": "Connect a local Pi agent to Ferry; includes the original Telegram companion for compatibility.",
+  "description": "Connect an explicitly shared Pi Web session to Ferry, or run an isolated local worker. The Telegram companion remains independent.",
   "keywords": [
     "pi-package",
     "ferry",
@@ -26,6 +26,7 @@
   },
   "scripts": {
     "ferry": "node ferry/connect.mjs",
+    "ferry:install": "node integrations/pi-ferry/install.mjs",
     "test:ferry": "node --test --test-concurrency=1 ferry/test/*.test.mjs",
     "test": "node --experimental-strip-types --import ./tests/fixtures/canonical-tmpdir.ts --test --test-concurrency=4 --test-reporter=dot tests/*.test.ts",
     "test:low-concurrency": "node --experimental-strip-types --import ./tests/fixtures/canonical-tmpdir.ts --test --test-concurrency=2 --test-reporter=dot tests/*.test.ts",
@@ -45,6 +46,7 @@
     "ferry/*.mjs",
     "ferry/README.md",
     "ferry/NOTICE",
+    "integrations/pi-ferry/",
     "index.ts",
     "api/",
     "lib/",
@@ -65,6 +67,7 @@
       "types": "./dist/index.d.ts",
       "default": "./dist/pi-telegram/index.js"
     },
+    "./ferry": "./ferry/pi-extension.mjs",
     "./inbound": {
       "types": "./dist/api/inbound.d.ts",
       "default": "./dist/api/inbound.js"

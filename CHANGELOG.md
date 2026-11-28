@@ -4,6 +4,7 @@
 
 ## Unreleased
 
+- `Ferry`: A separate Pi Web extension lets the operator publish a real session to Ferry with `/ferry-connect`. It uses that session’s model, tools and context; `/ferry-share` adds another eligible session, and `/ferry-disconnect` ends sharing. No Telegram pairing, startup or credential changes are required. The isolated worker remains available.
 - `Fork hosting`: Optional managed layout separates durable custody from attachment scratch and requires explicit connection. A host-owned Web receiver can bind the existing native bridge to one real session, navigate after exact update settlement, and keep accepted queued prompts on their source. Default package behavior is unchanged; server startup integration is separate.
 
 ## 0.60.1: Named Profile Continuity Hotfix

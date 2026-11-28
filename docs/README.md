@@ -1,11 +1,13 @@
 # pi-ferry documentation
 
-## Use Ferry with local Pi
+## Use Ferry with Pi
 
-- [Operator quickstart](../README.md#quickstart) — in Ferry’s Integrations settings, turn on **AI compatibility**, generate an **AI token**, and use it to start pi-ferry. Ordinary **API tokens** are for scripts and apps, not the connector.
+- [Connect your running Pi Web](../README.md#connect-your-running-pi-web) — publish a real session, with its existing model, tools and context, using the dedicated [Ferry extension installer](ferry-pi-install.md). No Telegram token or replacement.
+
+- [Standalone quickstart](../README.md#standalone-worker) — in Ferry’s Integrations settings, turn on **AI compatibility**, generate an **AI token**, and use it to start pi-ferry. Ordinary **API tokens** are for scripts and apps, not the connector.
 - [Connector reference](../ferry/README.md) — invocation, local model interface, job and reply behavior, offline diagnosis, tests and dependency notices.
 - [Ferry Web and Server guide](https://github.com/Xalalau/ferry/blob/main/docs/user-guide.md#ai-compatibility) — **AI compatibility**, the shared Agent timeline and receipts. The [wire protocol](https://github.com/Xalalau/ferry/blob/main/docs/ai-connector-protocol.md) is open to any compatible connector.
-- [Optional Pi Web source integration](ferry-web-host.md) — publish sessions from a compatible host instead of starting pi-ferry’s standalone in-memory sessions. Stock Pi Web needs a source integration for this mode.
+- [Restricted Pi Web source integration](ferry-web-host.md) — optional tool-free wrappers for integrators with a controlled constructor. This is separate from connecting an actual Pi Web session.
 
 ## Telegram compatibility
 
