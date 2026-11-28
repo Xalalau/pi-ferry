@@ -58,9 +58,23 @@ export function statusPayload(info, state, busy, queued, activeModel) {
   return buildTelegramStatusMenuRenderPayload(lines.join('\n'), activeModel, thinking, queued);
 }
 
+// Explicit reasoning markup is a boundary the model drew itself, not a guess about
+// prose: drop complete <think>…</think> blocks and, when a model leaks only the
+// closing tag (a local template that did not split reasoning), keep what follows
+// the last one. Any tag left over still withholds the answer.
+const reasoningBlock = /<(think|thinking|reasoning)\b[^>]*>[\s\S]*?<\/\1\s*>/gi;
+const reasoningClose = /<\/(?:think|thinking|reasoning)\s*>/gi;
+export function separateReasoning(text) {
+  let out = text.replace(reasoningBlock, '');
+  const closes = [...out.matchAll(reasoningClose)];
+  if (closes.length) { const last = closes.at(-1); out = out.slice(last.index + last[0].length); }
+  return out.trim();
+}
 export function finalReply(message) {
   if (message?.role !== 'assistant' || message.stopReason !== 'stop') return failure('No completed local model answer.');
-  const source = getAgentMessageText(message);
+  const raw = getAgentMessageText(message);
+  const source = /<\/?(?:think|thinking|reasoning)\b/i.test(raw) ? separateReasoning(raw) : raw;
+  if (!source) return failure('Local answer withheld: only reasoning, no final text.');
   if (!source.isWellFormed() || credentialLike(source) || /<\/?(?:think|thinking|reasoning)\b/i.test(source)) return failure('Local answer withheld: invalid text, credential-like data or unseparated reasoning.');
   if (Buffer.byteLength(source) > maxTextBytes) return failure('Local model answer exceeded the 64 KiB limit.');
   const actions = new Map();

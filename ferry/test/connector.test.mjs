@@ -42,7 +42,12 @@ test('fork command/markup and final-only text projection', () => {
   assert.equal(finalReply({ ...message('private'), role: 'user' }).error, true);
   assert.equal(finalReply({ ...message('partial'), stopReason: 'error' }).error, true);
   assert.equal(finalReply(message('Answer.<!-- internal -->')).text, 'Answer.');
-  assert.equal(finalReply(message('<think>internal</think>Public')).error, true);
+  // Explicit reasoning markup is removed; a leaked closing tag keeps only what follows it.
+  assert.deepEqual(finalReply(message('<think>internal</think>Public')), { text: 'Public' });
+  assert.deepEqual(finalReply(message('Draft answer…\nQuer que eu veja mais?\n</think>\n\nFinal **answer**.')), { text: 'Final **answer**.' });
+  assert.deepEqual(finalReply(message('<thinking a="1">x</thinking>One</think>Two')), { text: 'Two' });
+  for (const leaked of ['<think>never closed', 'only reasoning</think>', '<think>x</think>', 'Answer <reasoning> left open'])
+    assert.equal(finalReply(message(leaked)).error, true, leaked);
   assert.equal(finalReply(message('Not publishable: ' + token())).error, true);
   assert.equal(finalReply(message('<!-- telegram_confirm {"question":"Approve?"} -->')).inline_keyboard, undefined);
 });
