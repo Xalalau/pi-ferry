@@ -4,6 +4,8 @@
 
 ## Unreleased
 
+- `Fork hosting`: Optional managed layout separates durable custody from attachment scratch and requires explicit connection. A host-owned Web receiver can bind the existing native bridge to one real session, navigate after exact update settlement, and keep accepted queued prompts on their source. Default package behavior is unchanged; server startup integration is separate.
+
 ## 0.60.1: Named Profile Continuity Hotfix
 
 - `Profiles`: A same-process `/new`, `/fork`, or `/reload` with an exact successor session file reconnects the active named profile. The successor selects that profile before restoring transport and its Thread, and confirms a Telegram `/new` only after reconnecting. It does not fall back to another bot if the carried profile is unavailable. Default startup and explicit profile selection in a fresh process are unchanged. Closes #388.

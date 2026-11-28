@@ -1,3 +1,13 @@
 node_modules/
+# Never keep an operator profile or service recovery material in this checkout.
+/.pi/
+/.env
+/.env.*
+/config.json
+/telegram.json
+/state/
+/attachments/
+/host/state/
+/host/config.json
 # Local maintainer/operator context is not publication-authorized.
 /docs/prompt-overlay-design.md

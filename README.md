@@ -1,6 +1,9 @@
-# pi-telegram
+# pi-ferry
 
-[![omp status](https://omppackages.com/badge/@llblab/pi-telegram.svg)](https://omppackages.com/packages/@llblab/pi-telegram)
+This is a source fork of [llblab/pi-telegram](https://github.com/llblab/pi-telegram), based on **v0.60.1** (`32bdf81`). It keeps the upstream Git history, MIT license, package import name, Telegram commands and tools. This fork is not published to npm.
+
+- **Telegram:** The default Pi entrypoint is the upstream-style, session-local bridge described below. For explicit connection across containers or an optional single Pi Web receiver, see [Managed Telegram hosting](docs/service-host.md) for the source ports, build, tests and host startup contract.
+- **Ferry connector:** An independent, opt-in checkout command, `node ferry/connect.mjs ...`. See [ferry/README.md](ferry/README.md). The Telegram bridge does not load or start it.
 
 ![pi-telegram screenshot](screenshot.png)
 
@@ -12,21 +15,11 @@ It is a **runtime adapter**, not a remote terminal. Start or supervise work in t
 
 While connected, Telegram receives intermediate updates and final replies from local Pi work as well as Telegram-originated turns. The `Activity` setting controls whether thinking and tool details are shown. See [Outbound](docs/outbound.md#public-assistant-output) for delivery behavior.
 
-This repository is an actively maintained standalone fork of [`badlogic/pi-telegram`](https://github.com/badlogic/pi-telegram). It started from upstream commit [`cb34008`](https://github.com/badlogic/pi-telegram/commit/cb34008460b6c1ca036d92322f69d87f626be0fc) and has since diverged substantially.
+The llblab project is itself a standalone fork of [`badlogic/pi-telegram`](https://github.com/badlogic/pi-telegram). It started from upstream commit [`cb34008`](https://github.com/badlogic/pi-telegram/commit/cb34008460b6c1ca036d92322f69d87f626be0fc) and has since diverged substantially.
 
-## Install
+## Package selection
 
-From npm:
-
-```bash
-pi install npm:@llblab/pi-telegram
-```
-
-From git:
-
-```bash
-pi install git:github.com/llblab/pi-telegram
-```
+The `@llblab/pi-telegram` package on npm is the upstream release, **not this fork**. For future activation, select one reviewed revision of the fork or a built local checkout, not both implementations. In a service-owned process, use **only** the [service client entrypoint](docs/service-host.md#host-integration), not the default package extension.
 
 Installed npm/git packages expose bundled Skills through their `pi.skills` manifest, so Pi package filters and package provenance remain authoritative. A checkout auto-discovered directly under Pi's user or project `extensions` directory contributes its adjacent source Skills even when Pi selects the checkout's compiled entrypoint; the two discovery paths are mutually exclusive.
 
